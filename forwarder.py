@@ -403,13 +403,36 @@ def _forum_day_header_text(local: datetime) -> str:
     )
 
 
-def _forum_rate_text(route: dict, local: datetime, value: float) -> str:
-    """متن HTML پیام نرخ: عنوان + نرخ bold + ساعت پیام سورس (وقت دبی)."""
+# ایموجی‌های پیام نرخ: (document_id ایموجی اختصاصی تلگرام، ایموجی معمولی جایگزین).
+# با document_id=None ایموجی معمولی فرستاده می‌شود. ایموجی اختصاصی فقط وقتی
+# دیده می‌شود که حساب تلگرامِ ارسال‌کننده Premium باشد؛ وگرنه همان جایگزین نمایش داده می‌شود.
+_EMOJI_CLOCK = (None, '🕒')
+_EMOJI_UP = (None, '⬆️')
+_EMOJI_DOWN = (None, '⬇️')
+_EMOJI_POINT = (None, '👉')
+
+
+def _tg_emoji(emoji: tuple[int | None, str]) -> str:
+    doc_id, fallback = emoji
+    if doc_id:
+        return f'<tg-emoji emoji-id="{int(doc_id)}">{fallback}</tg-emoji>'
+    return fallback
+
+
+def _forum_rate_text(route: dict, local: datetime, value: float,
+                     previous: float | None = None) -> str:
+    """متن HTML تک‌خطی پیام نرخ: at 🕒 ساعت ⬆️/⬇️ نرخ 👉 نام.
+
+    «at» در ابتدا باعث می‌شود تلگرام کل خط را LTR نمایش دهد.
+    فلش نسبت به نرخ قبلی است؛ برای اولین نرخ یا مقدار برابر، فلشی نمی‌آید.
+    """
     label = route.get('chart_label') or route.get('name') or f"Topic {route.get('topic_id')}"
+    arrow = ''
+    if previous is not None and not _values_equal(previous, value):
+        arrow = _tg_emoji(_EMOJI_UP if value > previous else _EMOJI_DOWN) + ' '
     return (
-        f"آخرین نرخ {html.escape(label)}:\n"
-        f"<b>{_fmt_value(value)}</b>\n"
-        f"🕒 {local:%H:%M}"
+        f"at {_tg_emoji(_EMOJI_CLOCK)} {local:%H:%M} {arrow}"
+        f"<b>{_fmt_value(value)}</b> {_tg_emoji(_EMOJI_POINT)} {html.escape(label)}"
     )
 
 
@@ -430,13 +453,14 @@ async def _ensure_forum_day_header(uid: int, client, gid: str, target, local: da
 
 
 async def _update_forum_rate_message(uid: int, client, route: dict, target, value: float,
-                                     when: datetime | None = None):
+                                     when: datetime | None = None,
+                                     previous: float | None = None):
     """برای هر روز و هر تاپیک یک پیام نرخ در General: در طول روز ویرایش، روز بعد پیام جدید."""
     gid = route['gid']
     tid = route['topic_id']
     local = _local_time(when)
     day = local.strftime('%Y-%m-%d')
-    text = _forum_rate_text(route, local, value)
+    text = _forum_rate_text(route, local, value, previous)
     key = (uid, gid, int(tid))
     seq = _forum_rate_seq.get(key, 0) + 1
     _forum_rate_seq[key] = seq
@@ -747,12 +771,13 @@ async def _process_item(uid: int, client, route: dict, target, item: dict,
         )
         if wants_forum_rate:
             await _update_forum_rate_message(uid, client, route, target, parsed_value,
-                                             item.get('date'))
+                                             item.get('date'), prev_value_for_caption)
 
     if wants_forward and is_api:
         # پیامی برای فوروارد نیست — متن کوتاه نرخ در تاپیک فرستاده می‌شود
         try:
-            text = _forum_rate_text(route, _local_time(item.get('date')), float(item['value']))
+            text = _forum_rate_text(route, _local_time(item.get('date')), float(item['value']),
+                                    prev_value_for_caption)
             await client.send_message(target, text, parse_mode='html',
                                       reply_to=tid if use_topic else None)
             record_forward(uid, gid, tid if use_topic else 0, 0)
