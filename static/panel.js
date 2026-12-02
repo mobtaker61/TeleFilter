@@ -1373,6 +1373,56 @@ async function openPublicShare() {
   } catch {
     inp.value = 'خطا — دوباره تلاش کنید';
   }
+  loadBoardInfo();
+}
+
+async function loadBoardInfo() {
+  const sel = document.getElementById('boardGroupSelect');
+  if (!sel) return;
+  sel.innerHTML = '';
+  (groups || []).filter(g => g.telegram_id).forEach(g => {
+    const o = document.createElement('option');
+    o.value = g.id;
+    o.textContent = g.title || g.id;
+    sel.appendChild(o);
+  });
+  if (!sel.options.length) {
+    sel.innerHTML = '<option value="">گروه متصلی وجود ندارد</option>';
+  }
+  document.getElementById('boardAppUrl').textContent = location.origin + '/board';
+  try {
+    const d = await (await fetch('/api/board/info')).json();
+    const url = location.origin + d.url;
+    document.getElementById('boardLinkInput').value = url;
+    document.getElementById('boardLinkOpen').href = url;
+    document.getElementById('boardMiniAppInput').value = d.miniapp_url || '—';
+    document.getElementById('boardBotName').textContent = d.bot_username ? '@' + d.bot_username : 'پنل';
+    document.getElementById('boardAppName').textContent = d.app_name || 'board';
+  } catch {
+    document.getElementById('boardLinkInput').value = 'خطا';
+  }
+}
+
+async function sendBoardButton() {
+  const sel = document.getElementById('boardGroupSelect');
+  const btn = document.getElementById('boardSendBtn');
+  if (!sel.value) { showToast('ابتدا یک گروه متصل انتخاب کنید', 'warning'); return; }
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/groups/' + encodeURIComponent(sel.value) + '/board_button', { method: 'POST' });
+    const d = await r.json();
+    showToast(d.msg || (d.ok ? 'ارسال شد ✓' : 'خطا'), d.ok ? (d.pinned ? 'success' : 'warning') : 'danger');
+  } catch {
+    showToast('خطای شبکه', 'danger');
+  }
+  btn.disabled = false;
+}
+
+function copyInput(id) {
+  const inp = document.getElementById(id);
+  try { navigator.clipboard.writeText(inp.value); }
+  catch { inp.select(); document.execCommand('copy'); }
+  showToast('کپی شد ✓', 'success');
 }
 
 async function rotatePublicLink() {
@@ -1383,6 +1433,7 @@ async function rotatePublicLink() {
     document.getElementById('publicLinkInput').value = url;
     document.getElementById('publicLinkOpen').href = url;
     showToast('لینک جدید ساخته شد ✓', 'success');
+    loadBoardInfo();
   } catch {
     showToast('خطا در ساخت لینک', 'danger');
   }

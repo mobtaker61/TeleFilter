@@ -835,6 +835,35 @@
             <i class="bi bi-arrow-repeat"></i> لینک جدید بساز
           </button>
         </div>
+
+        <hr class="my-3">
+        <h6 class="fw-bold mb-2"><i class="bi bi-grid-3x2-gap-fill me-1" style="color:#16a34a"></i>تابلو نرخ (Mini App)</h6>
+        <p class="small text-muted mb-2">
+          کارت‌های گرافیکی آخرین نرخ‌ها با رنگ صعودی/نزولی — به‌روزرسانی خودکار هر ۵ ثانیه.
+        </p>
+        <div class="input-group input-group-sm mb-2">
+          <span class="input-group-text">وب</span>
+          <input type="text" class="form-control" id="boardLinkInput" readonly dir="ltr">
+          <button class="btn btn-outline-primary" onclick="copyInput('boardLinkInput')" title="کپی"><i class="bi bi-clipboard"></i></button>
+          <a class="btn btn-outline-success" id="boardLinkOpen" target="_blank" title="بازکردن"><i class="bi bi-box-arrow-up-right"></i></a>
+        </div>
+        <div class="input-group input-group-sm mb-3">
+          <span class="input-group-text">تلگرام</span>
+          <input type="text" class="form-control" id="boardMiniAppInput" readonly dir="ltr">
+          <button class="btn btn-outline-primary" onclick="copyInput('boardMiniAppInput')" title="کپی"><i class="bi bi-clipboard"></i></button>
+        </div>
+        <div class="input-group input-group-sm">
+          <select class="form-select" id="boardGroupSelect"></select>
+          <button class="btn btn-success" id="boardSendBtn" onclick="sendBoardButton()">
+            <i class="bi bi-pin-angle-fill"></i> ارسال دکمه به گروه
+          </button>
+        </div>
+        <small class="text-muted d-block mt-2" style="line-height:1.7">
+          <i class="bi bi-info-circle"></i>
+          پیش‌نیاز (یک‌بار): در BotFather با <code>/newapp</code> برای ربات <code id="boardBotName">پنل</code>
+          یک Mini App با short name <code id="boardAppName">board</code> و آدرس
+          <code dir="ltr" id="boardAppUrl"></code> بسازید، و ربات را در گروه ادمین کنید.
+        </small>
       </div>
     </div>
   </div>

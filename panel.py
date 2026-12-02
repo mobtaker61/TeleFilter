@@ -1064,13 +1064,13 @@ def public_charts_page(token: str):
     ).strip() or (u.get('username') or 'کاربر'))
 
 
-@app.route('/api/public/<token>/charts')
-def api_public_charts_list(token: str):
-    """لیست تاپیک‌هایی که چارت فعال دارند برای این کاربر — بدون لاگین."""
-    u = db_user_by_public_token(token)
-    if not u:
-        return jsonify({'ok': False, 'msg': 'invalid token'}), 404
-    uid = int(u['tg_id'])
+def _owner_name(u: dict) -> str:
+    return ((u.get('first_name') or '') + ' ' + (u.get('last_name') or '')).strip() \
+        or (u.get('username') or 'کاربر')
+
+
+def _public_rate_items(uid: int) -> list[dict]:
+    """تاپیک‌های چارت‌دار عمومی کاربر با آخرین نرخ، نرخ قبلی و جهت تغییر."""
     cfg = load_user_config(uid)
     items = []
     for g in cfg.get('groups') or []:
@@ -1097,11 +1097,144 @@ def api_public_charts_list(token: str):
             })
     # اولویت بالاتر (عدد کوچک‌تر) اول؛ سپس بر اساس نام برای ثبات
     items.sort(key=lambda x: (x['chart_order'], x['chart_label']))
+    return items
+
+
+@app.route('/api/public/<token>/charts')
+def api_public_charts_list(token: str):
+    """لیست تاپیک‌هایی که چارت فعال دارند برای این کاربر — بدون لاگین."""
+    u = db_user_by_public_token(token)
+    if not u:
+        return jsonify({'ok': False, 'msg': 'invalid token'}), 404
     return jsonify({
         'ok': True,
-        'owner': ((u.get('first_name') or '') + ' ' + (u.get('last_name') or '')).strip()
-                 or (u.get('username') or 'کاربر'),
-        'charts': items,
+        'owner': _owner_name(u),
+        'charts': _public_rate_items(int(u['tg_id'])),
+    })
+
+
+# ══════════════════════════════════════════════════════════
+#  Rate board (Telegram Mini App + public page)
+# ══════════════════════════════════════════════════════════
+@app.route('/board')
+def board_miniapp_page():
+    """نقطهٔ ورود Mini App — توکن از startapp (tgWebAppStartParam) در JS خوانده می‌شود."""
+    return render_template('board.html', token='')
+
+
+@app.route('/board/<token>')
+def board_page(token: str):
+    if not db_user_by_public_token(token):
+        return render_template_string(
+            '<h2 style="font-family:sans-serif;text-align:center;margin-top:4rem;color:#64748b">'
+            'لینک نامعتبر یا منقضی شده است</h2>'
+        ), 404
+    return render_template('board.html', token=token)
+
+
+@app.route('/api/public/<token>/board')
+def api_public_board(token: str):
+    u = db_user_by_public_token(token)
+    if not u:
+        return jsonify({'ok': False, 'msg': 'invalid token'}), 404
+    items = _public_rate_items(int(u['tg_id']))
+    titles = []
+    for it in items:
+        if it['group_title'] and it['group_title'] not in titles:
+            titles.append(it['group_title'])
+    resp = jsonify({
+        'ok': True,
+        'owner': _owner_name(u),
+        'title': ' · '.join(titles) or 'تابلو نرخ',
+        'items': items,
+        'server_time': time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime()),
+    })
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+def _bot_api(method: str, payload: dict) -> dict:
+    import urllib.request
+    import urllib.error
+    token = load_master().get('bot_token', '')
+    if not token:
+        return {'ok': False, 'description': 'bot_token تنظیم نشده'}
+    req = urllib.request.Request(
+        f'https://api.telegram.org/bot{token}/{method}',
+        data=json.dumps(payload).encode('utf-8'),
+        headers={'Content-Type': 'application/json'},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode('utf-8'))
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode('utf-8'))
+        except Exception:
+            return {'ok': False, 'description': f'HTTP {e.code}'}
+    except Exception as e:
+        return {'ok': False, 'description': str(e)}
+
+
+@app.route('/api/board/info')
+@login_required
+def api_board_info():
+    uid = cur_uid()
+    tok = db_get_or_create_public_token(uid)
+    m = load_master()
+    app_name = m.get('board_app_name') or 'board'
+    bot = m.get('bot_username', '').lstrip('@')
+    return jsonify({
+        'ok': True,
+        'url': url_for('board_page', token=tok),
+        'miniapp_url': f'https://t.me/{bot}/{app_name}?startapp={tok}' if bot else '',
+        'bot_username': bot,
+        'app_name': app_name,
+    })
+
+
+@app.route('/api/groups/<group_id>/board_button', methods=['POST'])
+@login_required
+def api_board_button(group_id: str):
+    """پیام دکمه‌دار تابلو نرخ را با ربات پنل در General گروه می‌فرستد و سنجاق می‌کند."""
+    uid = cur_uid()
+    cfg = load_user_config(uid)
+    g = find_group(cfg, group_id)
+    if not g or not g.get('telegram_id'):
+        return jsonify({'ok': False, 'msg': 'گروه پیدا نشد یا به تلگرام متصل نیست'}), 404
+    m = load_master()
+    bot = m.get('bot_username', '').lstrip('@')
+    app_name = m.get('board_app_name') or 'board'
+    if not bot:
+        return jsonify({'ok': False, 'msg': 'ربات پنل تنظیم نشده'}), 400
+    tok = db_get_or_create_public_token(uid)
+    chat_id = int(g['telegram_id'])
+    sent = _bot_api('sendMessage', {
+        'chat_id': chat_id,
+        'text': '📊 <b>تابلو نرخ لحظه‌ای</b>\nبرای دیدن آخرین نرخ‌ها دکمهٔ زیر را بزنید.',
+        'parse_mode': 'HTML',
+        'reply_markup': {'inline_keyboard': [[{
+            'text': '📊 تابلو نرخ',
+            'url': f'https://t.me/{bot}/{app_name}?startapp={tok}',
+        }]]},
+    })
+    if not sent.get('ok'):
+        desc = sent.get('description', '')
+        hint = ''
+        if 'not a member' in desc or 'chat not found' in desc or 'kicked' in desc:
+            hint = f' — ربات @{bot} را به گروه اضافه کنید.'
+        elif 'not enough rights' in desc or 'CHAT_WRITE_FORBIDDEN' in desc:
+            hint = f' — ربات @{bot} اجازهٔ ارسال پیام ندارد.'
+        return jsonify({'ok': False, 'msg': f'ارسال ناموفق: {desc}{hint}'}), 400
+    msg_id = sent['result']['message_id']
+    pin = _bot_api('pinChatMessage', {
+        'chat_id': chat_id, 'message_id': msg_id, 'disable_notification': True,
+    })
+    return jsonify({
+        'ok': True,
+        'pinned': bool(pin.get('ok')),
+        'msg': 'پیام ارسال و سنجاق شد ✓' if pin.get('ok') else
+               f'پیام ارسال شد، ولی سنجاق نشد (ربات را ادمین با دسترسی Pin کنید): {pin.get("description", "")}',
     })
 
 
