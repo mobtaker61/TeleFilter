@@ -113,6 +113,17 @@ def _get_secret_key() -> str:
 
 app.secret_key = _get_secret_key()
 
+
+@app.context_processor
+def _static_versioning():
+    """asset_v('panel.js') → mtime فایل؛ بعد از هر دپلوی مرورگر نسخهٔ جدید را می‌گیرد."""
+    def asset_v(name: str) -> str:
+        try:
+            return str(int(os.path.getmtime(os.path.join(BASE_DIR, 'static', name))))
+        except OSError:
+            return '0'
+    return {'asset_v': asset_v}
+
 # ══════════════════════════════════════════════════════════
 #  Database
 # ══════════════════════════════════════════════════════════
