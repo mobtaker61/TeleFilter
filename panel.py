@@ -1153,10 +1153,32 @@ def api_public_board(token: str):
     return resp
 
 
-def _bot_api(method: str, payload: dict) -> dict:
+def board_settings_path(tg_id: int) -> str:
+    return os.path.join(user_dir(tg_id), 'board.json')
+
+
+def load_board_settings(tg_id: int) -> dict:
+    """ربات Mini App تابلو (می‌تواند غیر از ربات پنل باشد) — پیش‌فرض: ربات پنل."""
+    try:
+        with open(board_settings_path(tg_id), 'r', encoding='utf-8') as f:
+            s = json.load(f) or {}
+    except Exception:
+        s = {}
+    m = load_master()
+    bot = (s.get('bot_username') or '').strip().lstrip('@')
+    return {
+        'bot_username': bot or m.get('bot_username', '').lstrip('@'),
+        'app_name': (s.get('app_name') or '').strip() or m.get('board_app_name') or 'board',
+        # توکن فقط وقتی ربات سفارشی است؛ وگرنه توکن ربات پنل
+        'bot_token': (s.get('bot_token') or '').strip() if bot else m.get('bot_token', ''),
+        'custom': bool(bot),
+    }
+
+
+def _bot_api(method: str, payload: dict, token: str = '') -> dict:
     import urllib.request
     import urllib.error
-    token = load_master().get('bot_token', '')
+    token = token or load_master().get('bot_token', '')
     if not token:
         return {'ok': False, 'description': 'bot_token تنظیم نشده'}
     req = urllib.request.Request(
@@ -1181,16 +1203,60 @@ def _bot_api(method: str, payload: dict) -> dict:
 def api_board_info():
     uid = cur_uid()
     tok = db_get_or_create_public_token(uid)
-    m = load_master()
-    app_name = m.get('board_app_name') or 'board'
-    bot = m.get('bot_username', '').lstrip('@')
+    s = load_board_settings(uid)
+    bot, app_name = s['bot_username'], s['app_name']
     return jsonify({
         'ok': True,
         'url': url_for('board_page', token=tok),
         'miniapp_url': f'https://t.me/{bot}/{app_name}?startapp={tok}' if bot else '',
         'bot_username': bot,
         'app_name': app_name,
+        'custom': s['custom'],
+        'has_token': bool(s['bot_token']),
+        'token_hint': ('…' + s['bot_token'][-4:]) if (s['custom'] and s['bot_token']) else '',
     })
+
+
+@app.route('/api/board/settings', methods=['POST'])
+@login_required
+def api_board_settings():
+    """ذخیرهٔ ربات Mini App تابلو. bot_token خالی = توکن قبلی حفظ شود."""
+    uid = cur_uid()
+    data = request.get_json(silent=True) or {}
+    try:
+        with open(board_settings_path(uid), 'r', encoding='utf-8') as f:
+            cur = json.load(f) or {}
+    except Exception:
+        cur = {}
+    bot = str(data.get('bot_username') or '').strip().lstrip('@')
+    app_name = str(data.get('app_name') or '').strip()
+    token = str(data.get('bot_token') or '').strip()
+    import re
+    if bot and not re.fullmatch(r'[A-Za-z0-9_]{5,32}', bot):
+        return jsonify({'ok': False, 'msg': 'نام کاربری ربات نامعتبر است'}), 400
+    if app_name and not re.fullmatch(r'[A-Za-z0-9_]{3,64}', app_name):
+        return jsonify({'ok': False, 'msg': 'short name مینی‌اپ نامعتبر است'}), 400
+    if token and not re.fullmatch(r'\d+:[A-Za-z0-9_-]{30,}', token):
+        return jsonify({'ok': False, 'msg': 'توکن ربات نامعتبر است'}), 400
+    if token:
+        me = _bot_api('getMe', {}, token=token)
+        if not me.get('ok'):
+            return jsonify({'ok': False, 'msg': f'توکن کار نکرد: {me.get("description", "")}'}), 400
+        real = me['result'].get('username', '')
+        if bot and real.lower() != bot.lower():
+            return jsonify({'ok': False, 'msg': f'این توکن مال @{real} است، نه @{bot}'}), 400
+        bot = bot or real
+    if bot and cur.get('bot_username', '').lower() != bot.lower() and not token:
+        cur.pop('bot_token', None)   # ربات عوض شد → توکن قبلی معتبر نیست
+    cur['bot_username'] = bot
+    cur['app_name'] = app_name
+    if token:
+        cur['bot_token'] = token
+    if not bot:
+        cur.pop('bot_token', None)
+    with open(board_settings_path(uid), 'w', encoding='utf-8') as f:
+        json.dump(cur, f, ensure_ascii=False, indent=2)
+    return jsonify({'ok': True})
 
 
 @app.route('/api/groups/<group_id>/board_button', methods=['POST'])
@@ -1202,11 +1268,12 @@ def api_board_button(group_id: str):
     g = find_group(cfg, group_id)
     if not g or not g.get('telegram_id'):
         return jsonify({'ok': False, 'msg': 'گروه پیدا نشد یا به تلگرام متصل نیست'}), 404
-    m = load_master()
-    bot = m.get('bot_username', '').lstrip('@')
-    app_name = m.get('board_app_name') or 'board'
+    s = load_board_settings(uid)
+    bot, app_name, bot_token = s['bot_username'], s['app_name'], s['bot_token']
     if not bot:
-        return jsonify({'ok': False, 'msg': 'ربات پنل تنظیم نشده'}), 400
+        return jsonify({'ok': False, 'msg': 'ربات Mini App تنظیم نشده'}), 400
+    if not bot_token:
+        return jsonify({'ok': False, 'msg': f'برای ارسال پیام، توکن ربات @{bot} را در تنظیمات تابلو وارد کنید'}), 400
     tok = db_get_or_create_public_token(uid)
     chat_id = int(g['telegram_id'])
     sent = _bot_api('sendMessage', {
@@ -1217,7 +1284,7 @@ def api_board_button(group_id: str):
             'text': '📊 تابلو نرخ',
             'url': f'https://t.me/{bot}/{app_name}?startapp={tok}',
         }]]},
-    })
+    }, token=bot_token)
     if not sent.get('ok'):
         desc = sent.get('description', '')
         hint = ''
@@ -1229,7 +1296,7 @@ def api_board_button(group_id: str):
     msg_id = sent['result']['message_id']
     pin = _bot_api('pinChatMessage', {
         'chat_id': chat_id, 'message_id': msg_id, 'disable_notification': True,
-    })
+    }, token=bot_token)
     return jsonify({
         'ok': True,
         'pinned': bool(pin.get('ok')),

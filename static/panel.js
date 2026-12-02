@@ -1396,8 +1396,14 @@ async function loadBoardInfo() {
     document.getElementById('boardLinkInput').value = url;
     document.getElementById('boardLinkOpen').href = url;
     document.getElementById('boardMiniAppInput').value = d.miniapp_url || '—';
-    document.getElementById('boardBotName').textContent = d.bot_username ? '@' + d.bot_username : 'پنل';
-    document.getElementById('boardAppName').textContent = d.app_name || 'board';
+    document.getElementById('boardBotUser').value = d.custom ? d.bot_username : '';
+    document.getElementById('boardAppShort').value = d.app_name || 'board';
+    const tokInp = document.getElementById('boardBotToken');
+    tokInp.value = '';
+    tokInp.placeholder = d.token_hint ? ('ذخیره شده ' + d.token_hint + ' — برای تغییر وارد کنید') : '123456:ABC…';
+    document.getElementById('boardBotSummary').textContent =
+      '@' + (d.bot_username || '?') + (d.has_token ? ' ✓' : ' — توکن لازم است');
+    if (d.custom && !d.has_token) document.getElementById('boardSettingsBox').open = true;
   } catch {
     document.getElementById('boardLinkInput').value = 'خطا';
   }
@@ -1416,6 +1422,25 @@ async function sendBoardButton() {
     showToast('خطای شبکه', 'danger');
   }
   btn.disabled = false;
+}
+
+async function saveBoardSettings() {
+  const body = {
+    bot_username: document.getElementById('boardBotUser').value.trim(),
+    app_name: document.getElementById('boardAppShort').value.trim(),
+    bot_token: document.getElementById('boardBotToken').value.trim(),
+  };
+  try {
+    const r = await fetch('/api/board/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!d.ok) { showToast(d.msg || 'خطا', 'danger'); return; }
+    showToast('تنظیمات ربات تابلو ذخیره شد ✓', 'success');
+    loadBoardInfo();
+  } catch {
+    showToast('خطای شبکه', 'danger');
+  }
 }
 
 function copyInput(id) {
