@@ -408,9 +408,36 @@ def _norm(s: str) -> str:
     return re.sub(r'\s+', ' ', s).strip()
 
 
+_EN_ALIASES = [
+    (r'usd|dollars?|dolars?|dolors?|dollers?|dolla', 'دلار'),
+    (r'tehran|teh|iran(?:ian)?', 'تهران'),
+    (r'herat|afghan(?:istan)?|afn', 'هرات'),
+    (r'aed|dirhams?|derhams?|dhs|emirati|uae', 'درهم'),
+    (r'liras?|lire|lir|turkish|turkey', 'لیر'),
+    (r'xau|oz|ounces?|onse|ons|ounce', 'انس طلا'),
+    (r'gold|golds|gram|grams|gr', 'طلا گرمی'),
+    (r'charts?|graphs?|plot', 'نمودار'),
+]
+_EN_RE = [(re.compile(r'(?<![A-Za-z])(?:' + p + r')(?![A-Za-z])', re.I), fa) for p, fa in _EN_ALIASES]
+
+
+def en_to_fa(text: str) -> str:
+    """نام/نماد انگلیسی ارزها → فارسی: dollar، dolar، USD، $ → دلار؛ $100 → 100 دلار."""
+    t = text or ''
+    if not re.search(r'[A-Za-z$]', t):
+        return t
+    t = re.sub(r'\$\s*(\d[\d,.]*)', r'\1 دلار ', t)
+    t = re.sub(r'(\d[\d,.]*)\s*\$', r'\1 دلار ', t)
+    t = t.replace('$', ' دلار ')
+    t = re.sub(r'(?<![A-Za-z])TRY(?![A-Za-z])', ' لیر ', t)      # فقط با حروف بزرگ (try انگلیسی ≠ لیر)
+    for rx, fa in _EN_RE:
+        t = rx.sub(f' {fa} ', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
+
 def match_topics(text: str, catalog: list[dict]) -> list[int]:
     """تطبیق ساده‌ی کلیدواژه (برای inline و fallback بدون LLM)."""
-    q = _norm(text)
+    q = _norm(en_to_fa(text))
     if not q:
         return []
     aliases = {
@@ -457,7 +484,7 @@ _NUM_WORDS = {'یک': 1, 'یه': 1, 'دو': 2, 'سه': 3, 'چهار': 4, 'پنج
 
 def heuristic_plan(text: str, catalog: list[dict]) -> dict:
     """plan تقریبی بدون LLM — برای وقتی کلید ندارد یا سهمیه تمام شده."""
-    t = (text or '').translate(TO_EN_DIGITS)
+    t = en_to_fa((text or '').translate(TO_EN_DIGITS))
     topics = match_topics(t, catalog)
     plan = {'intent': 'latest', 'topics': topics}
     m = re.search(r'(\d+|' + '|'.join(_NUM_WORDS) + r')\s*(روز|هفته|ماه|سال|ساعت)\s*(پیش|قبل|گذشته|اخیر)', t)

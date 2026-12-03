@@ -1183,7 +1183,30 @@ def load_board_settings(tg_id: int) -> dict:
         # توکن فقط وقتی ربات سفارشی است؛ وگرنه توکن ربات پنل
         'bot_token': (s.get('bot_token') or '').strip() if bot else m.get('bot_token', ''),
         'custom': bool(bot),
+        'public_base_url': (s.get('public_base_url') or '').rstrip('/') or 'https://tel.ronibot.com',
     }
+
+
+def _remember_base_url(tg_id: int):
+    """آدرس عمومی سایت (برای دکمه‌ی web_app ربات) از درخواست فعلی — پشت nginx با X-Forwarded-Proto."""
+    try:
+        host = request.headers.get('Host', '')
+        if not host or host.startswith(('127.0.0.1', 'localhost')):
+            return
+        proto = request.headers.get('X-Forwarded-Proto') or request.scheme or 'https'
+        base = f'{proto}://{host}'
+        path = board_settings_path(tg_id)
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                cur = json.load(f) or {}
+        except Exception:
+            cur = {}
+        if cur.get('public_base_url') != base:
+            cur['public_base_url'] = base
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(cur, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 
 def _bot_api(method: str, payload: dict, token: str = '') -> dict:
@@ -1213,6 +1236,7 @@ def _bot_api(method: str, payload: dict, token: str = '') -> dict:
 @login_required
 def api_board_info():
     uid = cur_uid()
+    _remember_base_url(uid)
     tok = db_get_or_create_public_token(uid)
     s = load_board_settings(uid)
     bot, app_name = s['bot_username'], s['app_name']
@@ -1322,6 +1346,7 @@ def _assistant_registry() -> list[dict]:
         out.append({
             'uid': uid, 'bot_token': b['bot_token'], 'bot_username': b['bot_username'],
             'settings': s, 'groups': load_user_config(uid).get('groups') or [],
+            'base_url': b['public_base_url'],
         })
     return out
 
@@ -1343,6 +1368,7 @@ else:
 @login_required
 def api_assistant_get():
     uid = cur_uid()
+    _remember_base_url(uid)
     s = load_assistant_settings(uid)
     b = load_board_settings(uid)
     status = bot_assistant.status_for(b['bot_token']) if (bot_assistant and b['bot_token']) else {'state': 'stopped'}
@@ -1487,6 +1513,27 @@ def verify_webapp_init_data(init_data: str, bot_token: str, max_age: int = 86400
     except (ValueError, TypeError):
         return None
     return user if user.get('id') else None
+
+
+@app.route('/api/board/resolve', methods=['POST'])
+def api_board_resolve():
+    """Mini App بدون توکن در لینک (باز شدن از پروفایل ربات/چت خصوصی/لینک مستقیم):
+    initData با توکن ربات امضا شده → ربات و صاحبش به‌طور قطعی مشخص می‌شود."""
+    init_data = str((request.get_json(silent=True) or {}).get('initData') or '')
+    if not init_data:
+        return jsonify({'ok': False, 'msg': 'initData لازم است'}), 400
+    try:
+        uids = [int(d) for d in os.listdir(USERS_DIR) if d.isdigit()]
+    except Exception:
+        uids = []
+    # کاربرانی که ربات Mini App/دستیار را تنظیم کرده‌اند؛ اولویت با دستیار-فعال‌ها
+    cands = [u for u in uids if os.path.exists(board_settings_path(u)) or os.path.exists(assistant_settings_path(u))]
+    cands.sort(key=lambda u: not load_assistant_settings(u)['enabled'])
+    for uid in cands:
+        bt = load_board_settings(uid)['bot_token']
+        if bt and verify_webapp_init_data(init_data, bt):
+            return jsonify({'ok': True, 'token': db_get_or_create_public_token(uid)})
+    return jsonify({'ok': False, 'msg': 'تابلوی این ربات پیدا نشد'}), 404
 
 
 @app.route('/api/public/<token>/ask', methods=['POST'])

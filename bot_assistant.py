@@ -471,24 +471,54 @@ def _is_cmd(text: str, cmd: str, bot_username: str) -> bool:
     return first == f'/{cmd}' or first == f'/{cmd}@{bot_username.lower()}'
 
 
+def _board_markup(entry: dict | None) -> dict | None:
+    if not entry or not entry.get('base_url'):
+        return None
+    return {'inline_keyboard': [[{'text': '📊 تابلو نرخ', 'web_app': {'url': entry['base_url'] + '/board'}}]]}
+
+
 def _handle_private(token: str, bot_username: str, msg: dict):
+    """چت خصوصی: هر کسی (حتی غیرعضو گروه) می‌تواند بپرسد، تابلو را ببیند و هشدار بسازد."""
     chat_id = msg['chat']['id']
     user = msg.get('from') or {}
     text = (msg.get('text') or '').strip()
     store.mark_started(bot_username, user.get('id', 0))
+    entry, group = _inline_entry(token)
+    base = {'chat_id': chat_id}
     if _is_cmd(text, 'alerts', bot_username):
         t, kb = alerts_list_message(user.get('id', 0))
-        bot_api(token, 'sendMessage', {'chat_id': chat_id, 'text': t, 'parse_mode': 'HTML',
-                                       **({'reply_markup': kb} if kb else {})})
+        bot_api(token, 'sendMessage', {**base, 'text': t, 'parse_mode': 'HTML', **({'reply_markup': kb} if kb else {})})
+        return
+    if _is_cmd(text, 'board', bot_username):
+        kb = _board_markup(entry)
+        bot_api(token, 'sendMessage', {**base, 'text': '📊 تابلو نرخ لحظه‌ای را با دکمهٔ زیر باز کنید:' if kb
+                                       else 'تابلو هنوز تنظیم نشده است.', **({'reply_markup': kb} if kb else {})})
+        return
+    question = None
+    if _is_cmd(text, 'ask', bot_username):
+        question = text.split(' ', 1)[1].strip() if ' ' in text else ''
+    elif text and not text.startswith('/'):
+        question = text
+    if question and entry and group:
+        _process_question(token, bot_username, entry, group, chat_id, base, user, question)
         return
     extra = ''
     if text.startswith('/start') and 'alerts' in text:
         extra = '✅ هشدارهای قیمت فعال شد؛ از این به بعد هشدارها را این‌جا دریافت می‌کنید.\n\n'
+    if not entry:
+        bot_api(token, 'sendMessage', {**base, 'text': extra + 'سلام! دستیار نرخ فعلاً فعال نیست.'})
+        return
+    kb = _board_markup(entry)
     bot_api(token, 'sendMessage', {
-        'chat_id': chat_id, 'parse_mode': 'HTML',
-        'text': extra + 'سلام! سؤال‌های نرخ را در گروه بپرسید: ربات را منشن کنید یا از /ask استفاده کنید.\n'
-                f'برای دیدن سریع نرخ‌ها در هر چتی بنویسید: <code>@{html.escape(bot_username)} دلار</code>\n'
-                'هشدارهای شما: /alerts',
+        **base, 'parse_mode': 'HTML', **({'reply_markup': kb} if kb else {}),
+        'text': extra + '👋 سلام! من دستیار نرخ هستم. سؤالتان را همین‌جا به فارسی بنویسید، مثلاً:\n'
+                '• ۳ ماه پیش دلار تهران چند بود؟\n'
+                '• نمودار طلا در یک ماه اخیر\n'
+                '• طلا و دلار در ۱۰ روز گذشته نسبت به هم\n'
+                '• ۱۰ میلیون تومان چند درهم؟\n'
+                '• وقتی دلار از ۳۱۰ هزار رد شد خبرم کن\n\n'
+                '📊 تابلو نرخ: /board  ·  🔔 هشدارها: /alerts\n'
+                f'⚡ نرخ سریع در هر چت: <code>@{html.escape(bot_username)} دلار</code>',
     })
 
 
@@ -550,7 +580,16 @@ def _handle_message(token: str, bot_username: str, msg: dict):
                 '<code>/ask طلا و دلار در ۱۰ روز گذشته نسبت به هم</code>\n'
                 '<code>/ask وقتی دلار از ۳۰۰ هزار رد شد خبرم کن</code>'})
         return
+    _process_question(token, bot_username, entry, group, chat['id'], send_base, user, question)
 
+
+def _process_question(token: str, bot_username: str, entry: dict, group: dict, chat_id, send_base: dict,
+                      user: dict, question: str):
+    """پاسخ به یک سؤال (گروه یا چت خصوصی): سهمیه، کش، pipeline، چارت، هشدار."""
+    uid, settings = entry['uid'], entry['settings']
+    user_id = user.get('id', 0)
+    who = user.get('username') or user.get('first_name') or str(user_id)
+    chat = {'id': chat_id}
     now = time.time()
     cache_key = (chat['id'], rq._norm(question))
     hit = _cache.get(cache_key)
@@ -719,10 +758,17 @@ class _Poller:
             'scope': {'type': 'all_group_chats'},
         })
         bot_api(self.token, 'setMyCommands', {
-            'commands': [{'command': 'alerts', 'description': 'هشدارهای قیمت من'},
-                         {'command': 'start', 'description': 'شروع و فعال‌سازی هشدارها'}],
+            'commands': [{'command': 'start', 'description': 'شروع و راهنما'},
+                         {'command': 'board', 'description': 'تابلو نرخ لحظه‌ای'},
+                         {'command': 'alerts', 'description': 'هشدارهای قیمت من'}],
             'scope': {'type': 'all_private_chats'},
         })
+        # دکمه‌ی همیشگی «تابلو نرخ» کنار کادر پیام در چت خصوصی
+        entry = next(iter(_entries_for(self.token)), None)
+        if entry and entry.get('base_url'):
+            r = bot_api(self.token, 'setChatMenuButton', {'menu_button': {
+                'type': 'web_app', 'text': 'تابلو نرخ', 'web_app': {'url': entry['base_url'] + '/board'}}})
+            logger.info('menu button set=%s %s', r.get('ok'), r.get('description', ''))
         logger.info('poller started for @%s', self.bot_username)
         while not self.stop_flag.is_set():
             payload = {'timeout': 25, 'allowed_updates': ['message', 'inline_query', 'callback_query']}

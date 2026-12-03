@@ -355,7 +355,8 @@
     } catch (e) { answer.textContent = 'خطای شبکه — دوباره تلاش کنید.'; }
     askBtn.disabled = false;
   }
-  if (inTelegram && token) {
+  function enableAsk() {
+    if (!(inTelegram && token)) return;
     fab.style.display = 'block';
     document.body.classList.add('has-ask');
     fab.addEventListener('click', openSheet);
@@ -365,11 +366,22 @@
     document.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { askInput.value = c.textContent; ask(); }));
   }
 
-  if (!token) {
+  function noToken() {
     state.textContent = 'توکن تابلو مشخص نیست. لینک را از پنل TeleFilter بگیرید.';
     live.classList.add('off'); liveTxt.textContent = 'قطع';
-  } else {
+  }
+  if (token) {
+    enableAsk();
     start();
+  } else if (inTelegram) {
+    // باز شدن مستقیم از ربات (بدون startapp): سرور از امضای initData ربات صاحب تابلو را پیدا می‌کند
+    fetch('/api/board/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ initData: tg.initData }) })
+      .then(r => r.json())
+      .then(d => { if (d.ok && d.token) { token = d.token; enableAsk(); start(); } else noToken(); })
+      .catch(noToken);
+  } else {
+    noToken();
   }
 })();
 </script>

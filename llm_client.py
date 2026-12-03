@@ -138,6 +138,8 @@ Rules:
 - topics MUST be ids from the provided list. Map synonyms: "دلار"/"دلار ایران"/"دلار آزاد" → the Tehran dollar if present (if both Herat and Tehran exist and the user says only "دلار", choose Tehran); "اونس" → انس; "طلا" alone → gram gold if present.
 - A Jalali month name without a year means the most recent such date not in the future (today is given).
 - If the question is not about rates, use intent "unknown" and topics [].
+- English names and symbols map to the same topics: dollar/dolar/USD/$ → dollar, dirham/AED → dirham,
+  lira/TRY → lira, gold → gram gold, ounce/oz/XAU → gold ounce, herat/tehran → that dollar. "$100" means amount 100 of dollar.
 - Several currencies in one question → ONE object with all their ids in "topics" (never an array of objects).
 - "وضعیت/روند X در ۱۰ روز (اخیر)" → intent "range" with start {"ago": {"n": 10, "unit": "day"}}.
 """
