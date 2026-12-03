@@ -1424,6 +1424,110 @@ async function sendBoardButton() {
   btn.disabled = false;
 }
 
+// ── AI Assistant ───────────────────────────────────────
+let assistantMdl = null;
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+async function openAssistant() {
+  if (!assistantMdl) assistantMdl = new bootstrap.Modal(document.getElementById('assistantModal'));
+  assistantMdl.show();
+  await loadAssistant();
+}
+
+async function loadAssistant() {
+  let d;
+  try { d = await (await fetch('/api/assistant/settings')).json(); }
+  catch { showToast('خطا در بارگذاری تنظیمات دستیار', 'danger'); return; }
+  document.getElementById('asBot').textContent = d.bot_username ? '@' + d.bot_username : '—';
+  document.getElementById('asEnabled').checked = !!d.enabled;
+  document.getElementById('asModel').value = d.model || '';
+  document.getElementById('asLimit').value = d.daily_limit ?? 20;
+  const key = document.getElementById('asKey');
+  key.value = '';
+  key.placeholder = d.has_key ? ('ذخیره شده ' + d.key_hint + ' — برای تغییر وارد کنید') : 'AIza…';
+
+  const linked = (groups || []).filter(g => g.telegram_id);
+  const box = document.getElementById('asGroups');
+  box.innerHTML = linked.length ? '' : '<span class="text-muted small">گروه متصلی وجود ندارد</span>';
+  const tsel = document.getElementById('asTestGroup');
+  tsel.innerHTML = '';
+  linked.forEach(g => {
+    const id = 'asg_' + g.id;
+    box.insertAdjacentHTML('beforeend',
+      `<div class="form-check m-0"><input class="form-check-input as-group" type="checkbox" id="${id}" value="${escHtml(g.id)}"
+        ${(d.groups || []).includes(g.id) ? 'checked' : ''}><label class="form-check-label small" for="${id}">${escHtml(g.title || g.id)}</label></div>`);
+    tsel.insertAdjacentHTML('beforeend', `<option value="${escHtml(g.id)}">${escHtml(g.title || g.id)}</option>`);
+  });
+
+  const st = d.status || {};
+  const badge = document.getElementById('asStatus');
+  const map = { running: ['bg-success', 'در حال اجرا'], starting: ['bg-info', 'در حال شروع'],
+                error: ['bg-danger', 'خطا'], stopped: ['bg-secondary', 'متوقف'] };
+  const [cls, txt] = map[st.state] || map.stopped;
+  badge.className = 'badge ' + cls;
+  badge.textContent = txt;
+  badge.title = st.error || '';
+  if (!d.has_bot_token) {
+    badge.className = 'badge bg-warning text-dark';
+    badge.textContent = 'توکن ربات تنظیم نشده';
+    badge.title = 'در «اشتراک عمومی» ← ربات Mini App توکن ربات را وارد کنید';
+  }
+  if (st.state === 'error' && st.error) badge.textContent = 'خطا: ' + st.error.slice(0, 60);
+
+  const logs = d.logs || [];
+  document.getElementById('asLogs').innerHTML = logs.length ? logs.map(l =>
+    `<div class="border-bottom py-1"><span dir="ltr">${escHtml(l.ts.slice(5, 16))}</span> ·
+      <b>${escHtml(l.user || '')}</b>: ${escHtml(l.q || '')}
+      <span class="text-muted">${l.kind === 'ask' ? `(${escHtml(l.intent || '?')}${l.llm ? ' · AI' : ''} · ${l.ms || 0}ms)` : '(' + escHtml(l.kind) + ')'}</span>
+      ${l.error ? `<span class="text-danger">⚠ ${escHtml(l.error)}</span>` : ''}</div>`).join('')
+    : 'هنوز سؤالی پرسیده نشده.';
+}
+
+async function saveAssistant() {
+  const btn = document.getElementById('asSaveBtn');
+  btn.disabled = true;
+  const body = {
+    enabled: document.getElementById('asEnabled').checked,
+    groups: [...document.querySelectorAll('.as-group:checked')].map(x => x.value),
+    gemini_key: document.getElementById('asKey').value.trim(),
+    model: document.getElementById('asModel').value.trim(),
+    daily_limit: parseInt(document.getElementById('asLimit').value || '0', 10),
+  };
+  try {
+    const d = await (await fetch('/api/assistant/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })).json();
+    if (!d.ok) showToast(d.msg || 'خطا', 'danger');
+    else { showToast('تنظیمات دستیار ذخیره شد ✓', 'success'); setTimeout(loadAssistant, 2500); }
+  } catch { showToast('خطای شبکه', 'danger'); }
+  btn.disabled = false;
+}
+
+async function testAssistant() {
+  const q = document.getElementById('asTestQ').value.trim();
+  const gid = document.getElementById('asTestGroup').value;
+  const out = document.getElementById('asTestOut');
+  const btn = document.getElementById('asTestBtn');
+  if (!q || !gid) return;
+  btn.disabled = true;
+  out.style.display = '';
+  out.textContent = '⏳ در حال بررسی…';
+  try {
+    const d = await (await fetch('/api/assistant/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, group_id: gid }),
+    })).json();
+    if (!d.ok) { out.textContent = d.msg || 'خطا'; }
+    else {
+      out.innerHTML = d.html.replace(/\n/g, '<br>') +
+        `<div class="text-muted mt-2" dir="ltr" style="font-size:11px">${escHtml(JSON.stringify(d.plan))} · ${d.used_llm ? 'AI' : 'no-AI'} · ${d.ms}ms${d.error ? ' · ⚠ ' + escHtml(d.error) : ''}</div>`;
+    }
+  } catch { out.textContent = 'خطای شبکه'; }
+  btn.disabled = false;
+}
+
 async function saveBoardSettings() {
   const body = {
     bot_username: document.getElementById('boardBotUser').value.trim(),

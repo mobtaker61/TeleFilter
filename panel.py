@@ -1270,6 +1270,137 @@ def api_board_settings():
     return jsonify({'ok': True})
 
 
+# ══════════════════════════════════════════════════════════
+#  AI rate assistant (bot in group: mention / reply / /ask, inline)
+# ══════════════════════════════════════════════════════════
+def assistant_settings_path(tg_id: int) -> str:
+    return os.path.join(user_dir(tg_id), 'assistant.json')
+
+
+def load_assistant_settings(tg_id: int) -> dict:
+    try:
+        with open(assistant_settings_path(tg_id), 'r', encoding='utf-8') as f:
+            s = json.load(f) or {}
+    except Exception:
+        s = {}
+    try:
+        limit = int(s.get('daily_limit', 20))
+    except (TypeError, ValueError):
+        limit = 20
+    return {
+        'enabled': bool(s.get('enabled', False)),
+        'groups': [str(g) for g in (s.get('groups') or [])],
+        'gemini_key': str(s.get('gemini_key') or ''),
+        'model': str(s.get('model') or ''),
+        'daily_limit': max(0, min(limit, 1000)),
+    }
+
+
+def _assistant_registry() -> list[dict]:
+    """برای bot_assistant: کاربرانی که دستیار را روشن کرده‌اند."""
+    out = []
+    try:
+        uids = [int(d) for d in os.listdir(USERS_DIR) if d.isdigit()]
+    except Exception:
+        uids = []
+    for uid in uids:
+        if not os.path.exists(assistant_settings_path(uid)):
+            continue
+        s = load_assistant_settings(uid)
+        if not s['enabled']:
+            continue
+        b = load_board_settings(uid)
+        out.append({
+            'uid': uid, 'bot_token': b['bot_token'], 'bot_username': b['bot_username'],
+            'settings': s, 'groups': load_user_config(uid).get('groups') or [],
+        })
+    return out
+
+
+# فقط پروسه‌ی leader (همانی که قفل forwarder را گرفته) getUpdates می‌کند
+if fcntl is None or _fwd_lock_handle is not None:
+    try:
+        import bot_assistant
+        bot_assistant.start(_assistant_registry)
+    except Exception as _e:
+        print(f'[TeleFilter] assistant disabled: {_e}')
+        bot_assistant = None
+else:
+    bot_assistant = None
+
+
+@app.route('/api/assistant/settings', methods=['GET'])
+@login_required
+def api_assistant_get():
+    uid = cur_uid()
+    s = load_assistant_settings(uid)
+    b = load_board_settings(uid)
+    status = bot_assistant.status_for(b['bot_token']) if (bot_assistant and b['bot_token']) else {'state': 'stopped'}
+    return jsonify({
+        'ok': True,
+        'enabled': s['enabled'], 'groups': s['groups'], 'model': s['model'],
+        'daily_limit': s['daily_limit'],
+        'has_key': bool(s['gemini_key']), 'key_hint': ('…' + s['gemini_key'][-4:]) if s['gemini_key'] else '',
+        'bot_username': b['bot_username'], 'has_bot_token': bool(b['bot_token']),
+        'status': status,
+        'logs': bot_assistant.get_logs(uid) if bot_assistant else [],
+    })
+
+
+@app.route('/api/assistant/settings', methods=['POST'])
+@login_required
+def api_assistant_save():
+    uid = cur_uid()
+    data = request.get_json(silent=True) or {}
+    cur = load_assistant_settings(uid)
+    key = str(data.get('gemini_key') or '').strip()
+    model = str(data.get('model') or '').strip()
+    import re
+    if model and not re.fullmatch(r'[A-Za-z0-9._-]{3,64}', model):
+        return jsonify({'ok': False, 'msg': 'نام مدل نامعتبر است'}), 400
+    if key:
+        try:
+            import llm_client
+            llm_client.ping(key, model or llm_client.DEFAULT_MODEL)
+        except Exception as e:
+            return jsonify({'ok': False, 'msg': f'کلید یا مدل کار نکرد: {e}'}), 400
+        cur['gemini_key'] = key
+    valid_groups = {g.get('id') for g in load_user_config(uid).get('groups') or []}
+    cur.update({
+        'enabled': bool(data.get('enabled')),
+        'groups': [g for g in (data.get('groups') or []) if g in valid_groups],
+        'model': model,
+        'daily_limit': data.get('daily_limit', cur['daily_limit']),
+    })
+    try:
+        cur['daily_limit'] = max(0, min(int(cur['daily_limit']), 1000))
+    except (TypeError, ValueError):
+        cur['daily_limit'] = 20
+    with open(assistant_settings_path(uid), 'w', encoding='utf-8') as f:
+        json.dump(cur, f, ensure_ascii=False, indent=2)
+    if bot_assistant:
+        bot_assistant.refresh()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/assistant/test', methods=['POST'])
+@login_required
+def api_assistant_test():
+    """اجرای کامل pipeline روی یک سؤال، بدون تلگرام — برای امتحان از پنل."""
+    uid = cur_uid()
+    data = request.get_json(silent=True) or {}
+    q = str(data.get('question') or '').strip()[:500]
+    g = find_group(load_user_config(uid), str(data.get('group_id') or ''))
+    if not q or not g:
+        return jsonify({'ok': False, 'msg': 'سؤال و گروه لازم است'}), 400
+    import bot_assistant as ba
+    t0 = time.time()
+    res = ba.answer_question(uid, g, load_assistant_settings(uid), q)
+    return jsonify({'ok': True, 'html': res['html'], 'plan': res.get('plan'),
+                    'used_llm': res.get('used_llm'), 'error': res.get('error', ''),
+                    'ms': int((time.time() - t0) * 1000)})
+
+
 @app.route('/api/groups/<group_id>/board_button', methods=['POST'])
 @login_required
 def api_board_button(group_id: str):
