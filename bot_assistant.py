@@ -36,6 +36,14 @@ _last_ask: dict[tuple, float] = {}     # (uid, user_id) → ts
 _cache: dict[tuple, tuple] = {}        # (chat_id, question) → (ts, html)
 CACHE_TTL = 300
 COOLDOWN = 4
+ASK_PREFIX = '❓ '
+
+if not logger.handlers:
+    _h = logging.StreamHandler()          # → journalctl
+    _h.setFormatter(logging.Formatter('[assistant] %(levelname)s %(message)s'))
+    logger.addHandler(_h)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
 
 
 # ── Bot API ────────────────────────────────────────────────
@@ -135,6 +143,9 @@ def _extract_question(msg: dict, bot_username: str) -> str | None:
         return None
     uname = bot_username.lower()
     low = text.lower()
+    # پیامی که با گزینه‌ی «بپرس از دستیار» در inline فرستاده شده (via همین ربات)
+    if (msg.get('via_bot') or {}).get('username', '').lower() == uname and text.startswith(ASK_PREFIX):
+        return text[len(ASK_PREFIX):].strip()
     reply = msg.get('reply_to_message') or {}
     replied_to_bot = (reply.get('from') or {}).get('username', '').lower() == uname
     if low.startswith('/ask'):
@@ -162,12 +173,17 @@ def _handle_message(token: str, bot_username: str, msg: dict):
             })
         return
     question = _extract_question(msg, bot_username)
+    raw = (msg.get('text') or '')
+    if raw.startswith('/') or question is not None:
+        logger.info('msg chat=%s thread=%s cmd=%r triggered=%s', chat.get('id'), msg.get('message_thread_id'),
+                    raw[:40], question is not None)
     if question is None:
         return
     entries = _registry() if _registry else []
     entries = [e for e in entries if e['bot_token'] == token]
     entry, group = _find_group(entries, chat.get('id'))
     if not entry:
+        logger.info('chat %s is not an enabled group for this bot', chat.get('id'))
         return
     uid, settings = entry['uid'], entry['settings']
     user = msg.get('from') or {}
@@ -248,6 +264,15 @@ def _handle_inline(token: str, iq: dict):
     tids = rq.match_topics(q, catalog) if q else [t['topic_id'] for t in catalog]
     labels = {t['topic_id']: t['label'] for t in catalog}
     results, lines = [], []
+    # سؤال واقعی (نه فقط نام یک ارز) → گزینه‌ی اول: فرستادن سؤال به دستیار
+    ask_result = None
+    if q and (len(q.split()) >= 2 or not tids):
+        ask_result = {
+            'type': 'article', 'id': 'ask',
+            'title': '🤖 بپرس از دستیار',
+            'description': q[:120],
+            'input_message_content': {'message_text': ASK_PREFIX + q},
+        }
     for tid in tids[:20]:
         now = rq.latest(entry['uid'], group['id'], tid)
         if not now:
@@ -273,6 +298,8 @@ def _handle_inline(token: str, iq: dict):
             'description': f'{len(lines)} نرخ',
             'input_message_content': {'message_text': '\n\n'.join(lines), 'parse_mode': 'HTML'},
         })
+    if ask_result:
+        results.insert(0, ask_result)
     bot_api(token, 'answerInlineQuery', {'inline_query_id': iq['id'], 'results': results[:50],
                                          'cache_time': 15, 'is_personal': False})
 
@@ -293,6 +320,12 @@ class _Poller:
         me = bot_api(self.token, 'getMe')
         if me.get('ok'):
             self.bot_username = me['result'].get('username') or self.bot_username
+        # منوی دستورها (در گروه‌ها با انتخاب از منو، /ask@bot فرستاده می‌شود)
+        bot_api(self.token, 'setMyCommands', {
+            'commands': [{'command': 'ask', 'description': 'سؤال از دستیار نرخ — مثال: /ask دلار ۳ ماه پیش'}],
+            'scope': {'type': 'all_group_chats'},
+        })
+        logger.info('poller started for @%s', self.bot_username)
         while not self.stop_flag.is_set():
             payload = {'timeout': 25, 'allowed_updates': ['message', 'inline_query']}
             if offset is not None:
@@ -301,6 +334,8 @@ class _Poller:
             if not r.get('ok'):
                 code = r.get('error_code')
                 desc = r.get('description', '')
+                if self.state != 'error':
+                    logger.warning('getUpdates failed for @%s: %s %s', self.bot_username, code, desc)
                 self.state = 'error'
                 if code == 409:
                     self.error = ('این ربات webhook دارد یا برنامهٔ دیگری با آن getUpdates می‌کند '
