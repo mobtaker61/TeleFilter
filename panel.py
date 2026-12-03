@@ -1506,11 +1506,11 @@ def api_public_ask(token: str):
     q = str(data.get('question') or '').strip()[:500]
     if not q:
         return jsonify({'ok': False, 'msg': 'سؤال خالی است'}), 400
-    groups = load_user_config(uid).get('groups') or []
-    g = next((x for x in groups if x.get('id') in s['groups']), None)
-    if not g:
-        return jsonify({'ok': False, 'msg': 'گروهی برای دستیار انتخاب نشده'}), 400
     import bot_assistant as ba
+    groups = load_user_config(uid).get('groups') or []
+    g = ba.pick_rate_group(groups, s['groups'])
+    if not g:
+        return jsonify({'ok': False, 'msg': 'هیچ‌کدام از گروه‌های دستیار نرخی ندارند'}), 400
     ok, why = ba.consume_quota(uid, int(tg_user['id']), s)
     if not ok:
         return jsonify({'ok': False, 'msg': 'کمی صبر کنید و دوباره بپرسید.' if why == 'cooldown' else why}), 429

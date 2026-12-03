@@ -624,12 +624,25 @@ def _handle_callback(token: str, cq: dict):
     bot_api(token, 'answerCallbackQuery', {'callback_query_id': cq['id']})
 
 
+def pick_rate_group(groups: list[dict], enabled_ids) -> dict | None:
+    """از بین گروه‌های دستیار-فعال، گروهی که بیشترین نرخ را دارد (گروه بدون نرخ، مثل «تست»، انتخاب نشود).
+    برای جاهایی که چت گروه مشخص نیست: Mini App و inline."""
+    enabled = set(enabled_ids or [])
+    best, best_n = None, 0
+    for g in groups:
+        if g.get('id') not in enabled:
+            continue
+        n = len(rq.topic_catalog(g))
+        if n > best_n:
+            best, best_n = g, n
+    return best
+
+
 def _inline_entry(token: str):
     for e in _entries_for(token):
-        enabled = set(e['settings'].get('groups') or [])
-        for g in e['groups']:
-            if g.get('id') in enabled:
-                return e, g
+        g = pick_rate_group(e['groups'], e['settings'].get('groups'))
+        if g:
+            return e, g
     return None, None
 
 
