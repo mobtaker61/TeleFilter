@@ -21,33 +21,58 @@ class LLMError(Exception):
     pass
 
 
+# کدام شکل درخواست برای هر مدل جواب داده (تا دفعه‌ی بعد مستقیم همان را بفرستیم)
+_variant_ok: dict[str, int] = {}
+
+
+def _variants(system: str, user: str, json_mode: bool, temperature: float, max_tokens: int) -> list[dict]:
+    """از کامل به ساده — مدل‌های مختلف Gemini پارامترهای متفاوتی می‌پذیرند:
+    0: thinkingBudget=0 (سری 2.5)   1: thinkingLevel=low (سری 3)   2: بدون thinking
+    3: حداقلی (system داخل متن کاربر، بدون JSON mode/temperature)."""
+    def gen(extra: dict) -> dict:
+        g = {'temperature': temperature, 'maxOutputTokens': max_tokens}
+        if json_mode:
+            g['responseMimeType'] = 'application/json'
+        g.update(extra)
+        return g
+    base = {'systemInstruction': {'parts': [{'text': system}]},
+            'contents': [{'role': 'user', 'parts': [{'text': user}]}]}
+    return [
+        {**base, 'generationConfig': gen({'thinkingConfig': {'thinkingBudget': 0}})},
+        {**base, 'generationConfig': gen({'thinkingConfig': {'thinkingLevel': 'low'}})},
+        {**base, 'generationConfig': gen({})},
+        {'contents': [{'role': 'user', 'parts': [{'text': system + '\n\n' + user}]}],
+         'generationConfig': {'maxOutputTokens': max_tokens}},
+    ]
+
+
 def _gemini(api_key: str, model: str, system: str, user: str, *, json_mode: bool,
-            temperature: float = 0.2, max_tokens: int = 700, timeout: int = 25) -> str:
-    body = {
-        'systemInstruction': {'parts': [{'text': system}]},
-        'contents': [{'role': 'user', 'parts': [{'text': user}]}],
-        'generationConfig': {
-            'temperature': temperature,
-            'maxOutputTokens': max_tokens,
-            # thinking لازم نیست؛ سریع‌تر و ارزان‌تر (مدل‌هایی که پشتیبانی نکنند نادیده می‌گیرند)
-            'thinkingConfig': {'thinkingBudget': 0},
-        },
-    }
-    if json_mode:
-        body['generationConfig']['responseMimeType'] = 'application/json'
-    try:
-        return _post(api_key, model, body, timeout)
-    except LLMError as e:
-        # بعضی مدل‌ها thinkingConfig را نمی‌پذیرند → یک بار بدون آن
-        if 'thinking' in str(e).lower():
-            body['generationConfig'].pop('thinkingConfig', None)
-            return _post(api_key, model, body, timeout)
-        raise
+            temperature: float = 0.2, max_tokens: int = 700, timeout: int = 25,
+            allow_empty: bool = False) -> str:
+    model = model or DEFAULT_MODEL
+    # مدل‌های thinking توکن خروجی را برای فکر کردن هم مصرف می‌کنند → سقف بالاتر
+    bodies = _variants(system, user, json_mode, temperature, max(max_tokens, 1024))
+    start = _variant_ok.get(model, 0)
+    order = [start] + [i for i in range(len(bodies)) if i != start]
+    last_err = None
+    for i in order:
+        try:
+            txt = _post(api_key, model, bodies[i], timeout, allow_empty=allow_empty)
+            _variant_ok[model] = i
+            return txt
+        except LLMError as e:
+            last_err = e
+            s = str(e)
+            # فقط خطای «پارامتر نامعتبر» را با شکل دیگر امتحان کن؛ کلید/سهمیه/مدل ناموجود → فوراً
+            if not s.startswith('HTTP 400') or 'API key' in s or 'API_KEY' in s:
+                raise
+            logger.info('gemini variant %d rejected for %s: %s', i, model, s)
+    raise last_err
 
 
-def _post(api_key: str, model: str, body: dict, timeout: int) -> str:
+def _post(api_key: str, model: str, body: dict, timeout: int, allow_empty: bool = False) -> str:
     req = urllib.request.Request(
-        GEMINI_URL.format(model=model or DEFAULT_MODEL),
+        GEMINI_URL.format(model=model),
         data=json.dumps(body).encode('utf-8'),
         headers={'Content-Type': 'application/json', 'x-goog-api-key': api_key},
     )
@@ -64,9 +89,17 @@ def _post(api_key: str, model: str, body: dict, timeout: int) -> str:
         raise LLMError(str(e)) from None
     try:
         parts = data['candidates'][0]['content']['parts']
-        return ''.join(p.get('text', '') for p in parts).strip()
+        txt = ''.join(p.get('text', '') for p in parts if not p.get('thought')).strip()
     except (KeyError, IndexError, TypeError):
-        raise LLMError(f'empty response: {str(data)[:200]}') from None
+        txt = ''
+    if not txt and not allow_empty:
+        reason = ''
+        try:
+            reason = data['candidates'][0].get('finishReason', '')
+        except Exception:
+            reason = str(data.get('promptFeedback', ''))[:100]
+        raise LLMError(f'empty response ({reason})')
+    return txt
 
 
 _PARSE_SYSTEM = """You convert Persian (Farsi) questions about currency/gold rates into a JSON query plan.
@@ -132,4 +165,6 @@ def write_answer(api_key: str, model: str, question: str, facts: dict) -> str:
 
 
 def ping(api_key: str, model: str) -> str:
-    return _gemini(api_key, model, 'Reply with: ok', 'ping', json_mode=False, max_tokens=10, timeout=15)
+    # موفقیت = HTTP 200؛ متن خالی (مثلاً همه‌ی توکن‌ها صرف thinking شده) هم قبول است
+    return _gemini(api_key, model, 'Reply with: ok', 'ping', json_mode=False, max_tokens=10, timeout=25,
+                   allow_empty=True)
