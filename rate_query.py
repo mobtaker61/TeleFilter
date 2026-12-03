@@ -5,12 +5,15 @@ plan ساختاریافته تبدیل می‌کند و از روی facts یک �
 
 plan:
   {
-    "intent": "latest" | "point" | "range" | "compare" | "convert" | "unknown",
+    "intent": "latest" | "point" | "range" | "compare" | "convert" | "chart" | "correlate"
+              | "alert_set" | "alert_list" | "unknown",
     "topics": [topic_id, ...],
     "date":  DateSpec | null,           # point
-    "start": DateSpec | null,           # range
-    "end":   DateSpec | null,           # range (پیش‌فرض: الان)
-    "amount": number | null             # convert
+    "start": DateSpec | null,           # range / chart / correlate
+    "end":   DateSpec | null,           # (پیش‌فرض: الان)
+    "amount": number | null,            # convert
+    "direction": "to_toman" | "from_toman" | "cross",   # convert
+    "target": number | null             # alert_set
   }
 DateSpec:
   {"ago": {"n": 3, "unit": "day|week|month|year"}}
@@ -29,7 +32,8 @@ FA_DIGITS = str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹')
 TO_EN_DIGITS = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
 JALALI_MONTHS = ('فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
                  'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند')
-INTENTS = ('latest', 'point', 'range', 'compare', 'convert', 'unknown')
+INTENTS = ('latest', 'point', 'range', 'compare', 'convert', 'chart', 'correlate',
+           'alert_set', 'alert_list', 'unknown')
 
 
 # ── Calendar ───────────────────────────────────────────────
@@ -240,6 +244,144 @@ def data_span(uid: int, gid: str, tid: int) -> dict | None:
     return {'first_at': first['created_at']} if first else None
 
 
+def bucket_closes(uid: int, gid: str, tid: int, start: datetime, end: datetime,
+                  unit: str = 'day') -> list[dict]:
+    """آخرین نرخ هر بازه (روز محلی دبی یا ساعت) — سبک حتی روی میلیون‌ها رکورد.
+    خروجی: [{'bucket', 'created_at', 'value'}] به ترتیب زمان.
+    از رفتار مستند SQLite استفاده می‌کند: ستون‌های غیرتجمعی کنار MAX() از همان ردیف می‌آیند."""
+    expr = "substr(datetime(created_at, '+4 hours'), 1, 10)" if unit == 'day' \
+        else "substr(created_at, 1, 13)"
+    with _conn() as c:
+        rows = c.execute(
+            f'SELECT {expr} AS b, value, MAX(created_at) AS created_at FROM rate_history '
+            'WHERE user_id=? AND group_id=? AND topic_id=? AND created_at BETWEEN ? AND ? '
+            'GROUP BY b ORDER BY b',
+            (uid, gid, int(tid), _db_ts(start), _db_ts(end)),
+        ).fetchall()
+    return [{'bucket': r['b'], 'created_at': r['created_at'], 'value': float(r['value'])} for r in rows]
+
+
+def _mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs) if xs else 0.0
+
+
+def _stdev(xs: list[float]) -> float:
+    if len(xs) < 2:
+        return 0.0
+    m = _mean(xs)
+    return (sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) ** 0.5
+
+
+def _pearson(a: list[float], b: list[float]) -> float | None:
+    if len(a) < 3 or len(a) != len(b):
+        return None
+    ma, mb = _mean(a), _mean(b)
+    cov = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+    va = sum((x - ma) ** 2 for x in a)
+    vb = sum((y - mb) ** 2 for y in b)
+    if va <= 0 or vb <= 0:
+        return None
+    return cov / (va ** 0.5 * vb ** 0.5)
+
+
+def corr_label(r: float | None) -> str:
+    if r is None:
+        return 'نامشخص'
+    s = abs(r)
+    strength = 'قوی' if s >= 0.7 else ('متوسط' if s >= 0.4 else ('ضعیف' if s >= 0.2 else 'تقریباً بی‌ارتباط'))
+    if s < 0.2:
+        return strength
+    return f"{strength} {'همسو' if r > 0 else 'ناهمسو (معکوس)'}"
+
+
+def correlate_topics(uid: int, gid: str, tids: list[int], labels: dict, start: datetime, end: datetime) -> dict:
+    """مقایسه‌ی روند چند ارز: تغییر کل، نوسان، همبستگی بازده روزانه، روزهای همسو.
+    فقط روزهایی که همه‌ی ارزها نرخ دارند مقایسه می‌شوند."""
+    days = max(1, round((end - start).total_seconds() / 86400))
+    unit = 'hour' if days <= 3 else 'day'
+    closes = {tid: {r['bucket']: r['value'] for r in bucket_closes(uid, gid, tid, start, end, unit)} for tid in tids}
+    common = sorted(set.intersection(*(set(v) for v in closes.values()))) if closes else []
+    out: dict = {'unit': unit, 'common_points': len(common), 'series': [], 'pairs': []}
+    for tid in tids:
+        pts = closes[tid]
+        keys = sorted(pts)
+        item = {'topic': labels[tid], 'points': len(keys)}
+        if keys:
+            first, last = pts[keys[0]], pts[keys[-1]]
+            item.update({'first': first, 'last': last, 'change_pct': pct(first, last)})
+        if len(common) >= 2:
+            vals = [pts[k] for k in common]
+            rets = [pct(vals[i - 1], vals[i]) or 0.0 for i in range(1, len(vals))]
+            item.update({'volatility_pct': round(_stdev(rets), 3),
+                         'up_steps': sum(1 for r in rets if r > 0), 'down_steps': sum(1 for r in rets if r < 0)})
+            item['_rets'] = rets
+            item['_index'] = [round(v / vals[0] * 100, 2) for v in vals]
+        out['series'].append(item)
+    if len(common) >= 4:
+        for i in range(len(tids)):
+            for j in range(i + 1, len(tids)):
+                a, b = out['series'][i]['_rets'], out['series'][j]['_rets']
+                moved = [(x, y) for x, y in zip(a, b) if x != 0 and y != 0]
+                same = sum(1 for x, y in moved if (x > 0) == (y > 0))
+                r = _pearson(a, b)
+                out['pairs'].append({
+                    'a': out['series'][i]['topic'], 'b': out['series'][j]['topic'],
+                    'correlation': round(r, 3) if r is not None else None, 'label': corr_label(r),
+                    'same_direction_steps': same, 'compared_steps': len(moved),
+                })
+    else:
+        out['insufficient'] = True
+    ranked = [s for s in out['series'] if s.get('change_pct') is not None]
+    if len(ranked) >= 2:
+        ranked.sort(key=lambda s: s['change_pct'], reverse=True)
+        out['best'], out['worst'] = ranked[0]['topic'], ranked[-1]['topic']
+    out['_common'] = common
+    return out
+
+
+def _bucket_ms(bucket: str, unit: str) -> int:
+    """'2026-12-01' (روز محلی) یا '2026-12-01 08' (ساعت UTC) → epoch ms."""
+    if unit == 'day':
+        d = datetime.strptime(bucket, '%Y-%m-%d').replace(hour=12, tzinfo=LOCAL_TZ)
+    else:
+        d = datetime.strptime(bucket, '%Y-%m-%d %H').replace(tzinfo=timezone.utc)
+    return int(d.timestamp() * 1000)
+
+
+def chart_data(uid: int, gid: str, tids: list[int], labels: dict, start: datetime, end: datetime) -> dict:
+    """داده‌ی چارت: یک ارز → مقدار واقعی؛ چند ارز → اندکس پایه ۱۰۰ (واحدها متفاوت‌اند).
+    ≤ ۱۴ روز: آخرین نرخ هر ساعت؛ بیشتر: آخرین نرخ هر روز."""
+    days = (end - start).total_seconds() / 86400
+    unit = 'hour' if days <= 14 else 'day'
+    series = []
+    for tid in tids:
+        pts = bucket_closes(uid, gid, tid, start, end, unit)
+        if pts:
+            series.append({'name': labels[tid], 'points': [(_bucket_ms(p['bucket'], unit), p['value']) for p in pts]})
+    normalized = len(series) > 1
+    if normalized:
+        for s in series:
+            base = s['points'][0][1] or 1
+            s['points'] = [(t, round(v / base * 100, 3)) for t, v in s['points']]
+    title = series[0]['name'] if len(series) == 1 else 'مقایسهٔ روند (پایه ۱۰۰)'
+    return {'title': title, 'normalized': normalized, 'series': series}
+
+
+_AMOUNT_WORDS = {'هزار': 1e3, 'میلیون': 1e6, 'ملیون': 1e6, 'میلیارد': 1e9, 'ملیارد': 1e9, 'تومن': 1, 'تومان': 1}
+
+
+def parse_amount(text: str) -> float | None:
+    """«۱۰ میلیون»، «2.5 میلیارد»، «500 هزار»، «1,200» → عدد."""
+    t = (text or '').translate(TO_EN_DIGITS).replace('٫', '.').replace('٬', ',')
+    m = re.search(r'(\d[\d,]*(?:\.\d+)?)\s*(هزار|میلیون|ملیون|میلیارد|ملیارد)?', t)
+    if not m:
+        return None
+    v = float(m.group(1).replace(',', ''))
+    if m.group(2):
+        v *= _AMOUNT_WORDS[m.group(2)]
+    return v
+
+
 # ── Topics ─────────────────────────────────────────────────
 def topic_catalog(group: dict) -> list[dict]:
     """تاپیک‌های نرخ‌دار گروه (هر تاپیکی که rate دارد: چارت یا parse_value)."""
@@ -336,9 +478,44 @@ def heuristic_plan(text: str, catalog: list[dict]) -> dict:
     elif re.search(r'(هفته|ماه|سال)\s*(گذشته|اخیر|پیش)', t):
         unit = _UNIT_WORDS[re.search(r'(هفته|ماه|سال)', t).group(1)]
         plan.update(intent='range', start={'ago': {'n': 1, 'unit': unit}}, end={'today': True})
-    am = re.search(r'(\d[\d,]*(?:\.\d+)?)\s*(درهم|دلار|لیر|لیره|گرم|انس|اونس)', t)
-    if am and re.search(r'چند|چقدر|تبدیل|میشه|می شود|می‌شود', t):
-        plan.update(intent='convert', amount=float(am.group(1).replace(',', '')))
+    has_period = plan['intent'] == 'range'
+
+    # ── هشدار ──
+    if re.search(r'هشدارها|هشدار\s*های\s*من|لیست\s*هشدار|/alerts', t):
+        return {'intent': 'alert_list', 'topics': topics}
+    if re.search(r'خبرم\s*کن|خبر\s*بده|اطلاع\s*بده|هشدار\s*بده|هشدار\s*بذار|هشدار\s*بگذار|آلارم', t) \
+            and parse_amount(t) is not None:
+        return {'intent': 'alert_set', 'topics': topics[:1], 'target': parse_amount(t)}
+
+    # ── تبدیل ──
+    # عدد باید کنار نام ارز یا «تومان» باشد (نه «۱۰ روز»)
+    money = re.search(r'(\d[\d,]*(?:\.\d+)?\s*(?:هزار|میلیون|ملیون|میلیارد|ملیارد)?)\s*'
+                      r'(تومان|تومن|درهم|دلار|لیر|لیره|گرم|انس|اونس|طلا|سکه)', t)
+    amount = parse_amount(money.group(1)) if money else None
+    if amount is not None and re.search(r'چند|چقدر|تبدیل|میشه|می\s*شود|می‌شود', t):
+        split = re.split(r'چند|چقدر|تبدیل', t, maxsplit=1)
+        before, after = split[0], (split[1] if len(split) > 1 else '')
+        after_topics = match_topics(after, catalog)
+        before_topics = match_topics(before, catalog)
+        if re.search(r'\d[\d,.]*\s*(هزار|میلیون|ملیون|میلیارد|ملیارد)?\s*(تومان|تومن)', before):
+            return {'intent': 'convert', 'direction': 'from_toman', 'amount': amount,
+                    'topics': (after_topics or topics)[:1]}
+        if before_topics and after_topics and not re.search(r'تومان|تومن', after) \
+                and set(after_topics) != set(before_topics):
+            return {'intent': 'convert', 'direction': 'cross', 'amount': amount,
+                    'topics': [before_topics[0], [x for x in after_topics if x != before_topics[0]][0]]}
+        return {'intent': 'convert', 'direction': 'to_toman', 'amount': amount,
+                'topics': (before_topics or topics)[:1]}
+
+    # ── نمودار / تحلیل نسبت به هم ──
+    period = {k: plan[k] for k in ('start', 'end') if k in plan} if has_period else {}
+    if re.search(r'نمودار|چارت|گراف|نمایش\s*روند', t):
+        return {'intent': 'chart', 'topics': topics,
+                **(period or {'start': {'ago': {'n': 1, 'unit': 'month'}}, 'end': {'today': True}})}
+    if len(topics) >= 2 and re.search(r'نسبت\s*به\s*هم|همسو|همبستگی|ارتباط|رابطه|هم\s*جهت|هم‌جهت|همزمان|کنار\s*هم', t):
+        return {'intent': 'correlate', 'topics': topics,
+                **(period or {'start': {'ago': {'n': 30, 'unit': 'day'}}, 'end': {'today': True}})}
+
     if plan['intent'] == 'latest' and len(topics) >= 2 and re.search(r'مقایسه|فرق|فاصله|اختلاف', t):
         plan['intent'] = 'compare'
     return plan
@@ -394,8 +571,9 @@ def execute(uid: int, gid: str, plan: dict, catalog: list[dict]) -> dict:
                                  'change_to_now_pct': pct(at['value'], now['value'])})
             facts['items'].append(item)
 
-    elif intent == 'range':
-        start = resolve_date(plan.get('start')) or resolve_date({'ago': {'n': 1, 'unit': 'week'}})
+    elif intent in ('range', 'chart'):
+        default = {'ago': {'n': 1, 'unit': 'month' if intent == 'chart' else 'week'}}
+        start = resolve_date(plan.get('start')) or resolve_date(default)
         end = resolve_date(plan.get('end'), end_of_day=True) or datetime.now(timezone.utc)
         if start > end:
             start, end = end, start
@@ -418,22 +596,56 @@ def execute(uid: int, gid: str, plan: dict, catalog: list[dict]) -> dict:
                     'avg': round(st['avg'], 4), 'change_pct': st['change_pct'], 'samples': st['count'],
                 })
             facts['items'].append(item)
+        if intent == 'chart':
+            facts['_chart'] = chart_data(uid, gid, tids[:5], labels, start, end)
+
+    elif intent == 'correlate':
+        start = resolve_date(plan.get('start')) or resolve_date({'ago': {'n': 30, 'unit': 'day'}})
+        end = resolve_date(plan.get('end'), end_of_day=True) or datetime.now(timezone.utc)
+        if start > end:
+            start, end = end, start
+        facts['period'] = {'from': fmt_local(_db_ts(start)), 'to': fmt_local(_db_ts(end)),
+                           'days': round((end - start).total_seconds() / 86400)}
+        if len(tids) < 2:
+            facts['notes'].append('need_two_topics')
+            return facts
+        corr = correlate_topics(uid, gid, tids[:4], labels, start, end)
+        if corr.get('series') and corr['common_points'] >= 2:
+            facts['_chart'] = {
+                'title': 'مقایسهٔ روند (پایه ۱۰۰)', 'normalized': True,
+                'series': [{'name': s['topic'],
+                            'points': [(_bucket_ms(b, corr['unit']), v) for b, v in zip(corr['_common'], s['_index'])]}
+                           for s in corr['series'] if s.get('_index')],
+            }
+        facts['correlation'] = {k: v for k, v in corr.items() if not k.startswith('_')}
+        facts['correlation']['series'] = [{k: v for k, v in s.items() if not k.startswith('_')} for s in corr['series']]
 
     elif intent == 'convert':
-        amount = plan.get('amount')
         try:
-            amount = float(amount)
+            amount = float(plan.get('amount'))
         except (TypeError, ValueError):
             amount = None
-        for tid in tids[:1]:
-            now = latest(uid, gid, tid)
-            item = {'topic': labels[tid]}
-            if not now or amount is None:
-                item['missing'] = True
-            else:
-                item.update({'amount': amount, 'rate': now['value'], 'at': fmt_local(now['created_at']),
-                             'total': amount * now['value']})
-            facts['items'].append(item)
+        direction = plan.get('direction') or 'to_toman'
+        if direction == 'cross' and len(tids) < 2:
+            direction = 'to_toman'
+        rates = {tid: latest(uid, gid, tid) for tid in tids[:2]}
+        if amount is None or not all(rates.values()):
+            facts['items'].append({'topic': labels[tids[0]], 'missing': True})
+            return facts
+        src = tids[0]
+        r_src = rates[src]
+        conv = {'direction': direction, 'amount': amount, 'from': labels[src], 'rate_from': r_src['value'],
+                'at': fmt_local(r_src['created_at'])}
+        if direction == 'from_toman':
+            conv['total'] = amount / r_src['value'] if r_src['value'] else None
+        elif direction == 'cross':
+            dst = tids[1]
+            conv.update({'to': labels[dst], 'rate_to': rates[dst]['value'],
+                         'toman': amount * r_src['value'],
+                         'total': amount * r_src['value'] / rates[dst]['value'] if rates[dst]['value'] else None})
+        else:
+            conv['total'] = amount * r_src['value']
+        facts['conversion'] = conv
 
     else:   # latest / compare / unknown-with-topic
         for tid in tids:
@@ -494,23 +706,55 @@ def facts_block(facts: dict) -> str:
                 lines.append(f"   ⚠️ نزدیک‌ترین نرخ ثبت‌شده ({_fa(str(int(it['gap_days'])))} روز فاصله)")
             if it.get('now') is not None:
                 lines.append(f"   امروز: {fmt_num(it['now'])}  {_pct_txt(it.get('change_to_now_pct'))}")
-        elif intent == 'range':
+        elif intent in ('range', 'chart'):
             lines.append(f"• {name}: {fmt_num(it['first'])} ← {fmt_num(it['last'])}  {_pct_txt(it.get('change_pct'))}")
             lines.append(f"   ⬆️ بیشترین {fmt_num(it['max'])}"
                          + (f" ({_fa(it['max_at']['jalali_text'])})" if it.get('max_at') else ''))
             lines.append(f"   ⬇️ کمترین {fmt_num(it['min'])}"
                          + (f" ({_fa(it['min_at']['jalali_text'])})" if it.get('min_at') else ''))
-        elif intent == 'convert':
-            lines.append(f"• {fmt_num(it['amount'])} × {name} ({fmt_num(it['rate'])}) = <b>{fmt_num(it['total'])}</b>")
-            lines.append(f"   🕒 {_when(it['at'])}")
         else:
             lines.append(f"• {name}: <b>{fmt_num(it['value'])}</b>  {_pct_txt(it.get('change_24h_pct'))}")
             lines.append(f"   🕒 {_when(it['at'])}")
     if facts.get('compare'):
         c = facts['compare']
         lines.append(f"↔️ اختلاف: {fmt_num(c['diff'])}" + (f" ({c['diff_pct']:+.2f}%)" if c.get('diff_pct') is not None else ''))
+    conv = facts.get('conversion')
+    if conv:
+        if conv['direction'] == 'from_toman':
+            lines.append(f"💱 {fmt_num(conv['amount'])} تومان ÷ <b>{esc(conv['from'])}</b> ({fmt_num(conv['rate_from'])})"
+                         f" = <b>{fmt_num(round(conv['total'], 2))}</b> {esc(conv['from'])}")
+        elif conv['direction'] == 'cross':
+            lines.append(f"💱 {fmt_num(conv['amount'])} <b>{esc(conv['from'])}</b> = <b>{fmt_num(round(conv['total'], 2))}</b>"
+                         f" <b>{esc(conv['to'])}</b>")
+            lines.append(f"   ({fmt_num(conv['amount'])} × {fmt_num(conv['rate_from'])} = {fmt_num(round(conv['toman']))} تومان"
+                         f" ÷ {fmt_num(conv['rate_to'])})")
+        else:
+            lines.append(f"💱 {fmt_num(conv['amount'])} × <b>{esc(conv['from'])}</b> ({fmt_num(conv['rate_from'])})"
+                         f" = <b>{fmt_num(round(conv['total']))}</b> تومان")
+        lines.append(f"   🕒 نرخ {_when(conv['at'])}")
+    corr = facts.get('correlation')
+    if corr:
+        for s in corr.get('series') or []:
+            if s.get('change_pct') is None:
+                lines.append(f"• <b>{esc(s['topic'])}</b>: داده‌ای در این بازه نیست")
+                continue
+            vol = f" · نوسان {s['volatility_pct']:.2f}%" if s.get('volatility_pct') is not None else ''
+            lines.append(f"• <b>{esc(s['topic'])}</b>: {fmt_num(s['first'])} ← {fmt_num(s['last'])}  "
+                         f"{_pct_txt(s['change_pct'])}{vol}")
+        step = 'روز' if corr.get('unit') == 'day' else 'ساعت'
+        for p in corr.get('pairs') or []:
+            r = f"{p['correlation']:+.2f}" if p['correlation'] is not None else '—'
+            lines.append(f"🔗 {esc(p['a'])} و {esc(p['b'])}: همبستگی {r} ({p['label']})")
+            if p['compared_steps']:
+                lines.append(f"   {_fa(p['same_direction_steps'])} از {_fa(p['compared_steps'])} {step} هم‌جهت حرکت کرده‌اند")
+        if corr.get('insufficient'):
+            lines.append('⚠️ دادهٔ مشترک کافی برای محاسبهٔ همبستگی در این بازه نیست.')
+        if corr.get('best') and corr.get('best') != corr.get('worst'):
+            lines.append(f"🏆 بیشترین رشد: {esc(corr['best'])} · کمترین: {esc(corr['worst'])}")
+    if 'need_two_topics' in facts.get('notes', []):
+        lines.append('برای مقایسهٔ روند، دست‌کم دو نرخ نام ببرید (مثلاً «طلا و دلار»).')
     header = ''
-    if intent == 'range' and facts.get('period'):
+    if intent in ('range', 'chart', 'correlate') and facts.get('period'):
         p = facts['period']
         header = f"📊 بازه: {_fa(p['from']['jalali_text'])} تا {_fa(p['to']['jalali_text'])}\n"
     elif intent == 'point' and facts.get('asked_date'):

@@ -848,7 +848,34 @@
           </div>
         </div>
         <small class="text-muted d-block mb-3">بدون کلید هم کار می‌کند (فهم ساده‌تر سؤال، بدون پاراگراف تحلیل). ۰ = بدون سقف.</small>
-        <div class="text-end mb-3">
+        <div class="row g-2 mb-3 align-items-end">
+          <div class="col-md-3">
+            <label class="form-label small mb-1">سقف هشدار فعال هر عضو</label>
+            <input type="number" class="form-control form-control-sm" id="asAlertLimit" min="1" max="50" dir="ltr">
+          </div>
+          <div class="col-md-3">
+            <div class="form-check form-switch mb-1">
+              <input class="form-check-input" type="checkbox" id="asWeekly">
+              <label class="form-check-label small fw-bold" for="asWeekly">گزارش هفتگی در تالار</label>
+            </div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small mb-1">روز</label>
+            <select class="form-select form-select-sm" id="asWeekday">
+              <option value="5">شنبه</option><option value="6">یکشنبه</option><option value="0">دوشنبه</option>
+              <option value="1">سه‌شنبه</option><option value="2">چهارشنبه</option><option value="3">پنجشنبه</option>
+              <option value="4">جمعه</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small mb-1">ساعت (دبی)</label>
+            <input type="time" class="form-control form-control-sm" id="asWeeklyTime" dir="ltr">
+          </div>
+        </div>
+        <div class="d-flex justify-content-between mb-3">
+          <button class="btn btn-sm btn-outline-secondary" id="asWeeklyTestBtn" onclick="testWeekly()">
+            <i class="bi bi-calendar-week"></i> ارسال گزارش هفتگی آزمایشی (گروه انتخاب‌شده در پایین)
+          </button>
           <button class="btn btn-sm btn-primary" id="asSaveBtn" onclick="saveAssistant()"><i class="bi bi-check2"></i> ذخیره</button>
         </div>
 
@@ -865,6 +892,10 @@
         <hr>
         <h6 class="fw-bold mb-2"><i class="bi bi-list-ul"></i> سؤال‌های اخیر</h6>
         <div id="asLogs" class="small text-muted" style="max-height:220px;overflow:auto"></div>
+
+        <hr>
+        <h6 class="fw-bold mb-2"><i class="bi bi-bell"></i> هشدارهای قیمت اعضا</h6>
+        <div id="asAlerts" class="small text-muted" style="max-height:200px;overflow:auto"></div>
       </div>
     </div>
   </div>

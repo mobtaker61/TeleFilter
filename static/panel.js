@@ -1445,6 +1445,18 @@ async function loadAssistant() {
   document.getElementById('asEnabled').checked = !!d.enabled;
   document.getElementById('asModel').value = d.model || '';
   document.getElementById('asLimit').value = d.daily_limit ?? 20;
+  document.getElementById('asAlertLimit').value = d.alert_limit ?? 5;
+  const wk = d.weekly || {};
+  document.getElementById('asWeekly').checked = !!wk.enabled;
+  document.getElementById('asWeekday').value = String(wk.weekday ?? 4);
+  document.getElementById('asWeeklyTime').value = wk.time || '10:00';
+  const alerts = d.alerts || [];
+  document.getElementById('asAlerts').innerHTML = alerts.length ? alerts.map(a =>
+    `<div class="border-bottom py-1">${a.active ? '🟢' : (a.fired_at ? '🔔' : '⚪')}
+      <b>${escHtml(a.tg_user_name || '')}</b>: ${escHtml(a.topic_label)} ${a.op === 'above' ? '≥' : '≤'}
+      <span dir="ltr">${Number(a.target).toLocaleString('en-US')}</span>
+      <span class="text-muted">${a.fired_at ? '· فعال شد ' + escHtml(a.fired_at.slice(5, 16)) + ' (' + Number(a.fired_value).toLocaleString('en-US') + ')' : (a.active ? '· در انتظار' : '· حذف شده')}</span></div>`).join('')
+    : 'هنوز هشداری ساخته نشده. اعضا در گروه می‌نویسند: «/ask وقتی دلار از ۳۰۰ هزار رد شد خبرم کن»';
   const key = document.getElementById('asKey');
   key.value = '';
   key.placeholder = d.has_key ? ('ذخیره شده ' + d.key_hint + ' — برای تغییر وارد کنید') : 'AIza…';
@@ -1495,6 +1507,12 @@ async function saveAssistant() {
     gemini_key: document.getElementById('asKey').value.trim(),
     model: document.getElementById('asModel').value.trim(),
     daily_limit: parseInt(document.getElementById('asLimit').value || '0', 10),
+    alert_limit: parseInt(document.getElementById('asAlertLimit').value || '5', 10),
+    weekly: {
+      enabled: document.getElementById('asWeekly').checked,
+      weekday: parseInt(document.getElementById('asWeekday').value, 10),
+      time: document.getElementById('asWeeklyTime').value || '10:00',
+    },
   };
   try {
     const d = await (await fetch('/api/assistant/settings', {
@@ -1521,10 +1539,26 @@ async function testAssistant() {
     })).json();
     if (!d.ok) { out.textContent = d.msg || 'خطا'; }
     else {
-      out.innerHTML = d.html.replace(/\n/g, '<br>') +
+      out.innerHTML = (d.chart ? `<img src="${d.chart}" style="width:100%;border-radius:8px;margin-bottom:8px">` : '') +
+        d.html.replace(/\n/g, '<br>') +
         `<div class="text-muted mt-2" dir="ltr" style="font-size:11px">${escHtml(JSON.stringify(d.plan))} · ${d.used_llm ? 'AI' : 'no-AI'} · ${d.ms}ms${d.error ? ' · ⚠ ' + escHtml(d.error) : ''}</div>`;
     }
   } catch { out.textContent = 'خطای شبکه'; }
+  btn.disabled = false;
+}
+
+async function testWeekly() {
+  const gid = document.getElementById('asTestGroup').value;
+  if (!gid) { showToast('ابتدا یک گروه انتخاب کنید', 'warning'); return; }
+  const btn = document.getElementById('asWeeklyTestBtn');
+  btn.disabled = true;
+  try {
+    const d = await (await fetch('/api/assistant/weekly_test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group_id: gid }),
+    })).json();
+    showToast(d.msg || (d.ok ? 'ارسال شد' : 'خطا'), d.ok ? 'success' : 'danger');
+    if (d.ok) setTimeout(loadAssistant, 15000);
+  } catch { showToast('خطای شبکه', 'danger'); }
   btn.disabled = false;
 }
 

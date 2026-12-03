@@ -1283,16 +1283,25 @@ def load_assistant_settings(tg_id: int) -> dict:
             s = json.load(f) or {}
     except Exception:
         s = {}
-    try:
-        limit = int(s.get('daily_limit', 20))
-    except (TypeError, ValueError):
-        limit = 20
+    def _int(v, d, lo, hi):
+        try:
+            return max(lo, min(int(v), hi))
+        except (TypeError, ValueError):
+            return d
+    w = s.get('weekly') or {}
+    wtime = str(w.get('time') or '10:00')
+    import re
+    if not re.fullmatch(r'([01]?\d|2[0-3]):[0-5]\d', wtime):
+        wtime = '10:00'
     return {
         'enabled': bool(s.get('enabled', False)),
         'groups': [str(g) for g in (s.get('groups') or [])],
         'gemini_key': str(s.get('gemini_key') or ''),
         'model': str(s.get('model') or ''),
-        'daily_limit': max(0, min(limit, 1000)),
+        'daily_limit': _int(s.get('daily_limit', 20), 20, 0, 1000),
+        'alert_limit': _int(s.get('alert_limit', 5), 5, 1, 50),
+        'weekly': {'enabled': bool(w.get('enabled', False)),
+                   'weekday': _int(w.get('weekday', 4), 4, 0, 6), 'time': wtime},
     }
 
 
@@ -1321,7 +1330,8 @@ def _assistant_registry() -> list[dict]:
 if fcntl is None or _fwd_lock_handle is not None:
     try:
         import bot_assistant
-        bot_assistant.start(_assistant_registry)
+        # رندر Playwright باید روی همان event loop تلگرام اجرا شود (browser به آن وابسته است)
+        bot_assistant.start(_assistant_registry, run_coro=lambda coro, timeout=40: tg_run(coro, timeout=timeout))
     except Exception as _e:
         print(f'[TeleFilter] assistant disabled: {_e}')
         bot_assistant = None
@@ -1336,10 +1346,17 @@ def api_assistant_get():
     s = load_assistant_settings(uid)
     b = load_board_settings(uid)
     status = bot_assistant.status_for(b['bot_token']) if (bot_assistant and b['bot_token']) else {'state': 'stopped'}
+    try:
+        import assistant_store
+        alerts = assistant_store.owner_alerts(uid, 30)
+    except Exception:
+        alerts = []
     return jsonify({
         'ok': True,
         'enabled': s['enabled'], 'groups': s['groups'], 'model': s['model'],
-        'daily_limit': s['daily_limit'],
+        'daily_limit': s['daily_limit'], 'alert_limit': s['alert_limit'], 'weekly': s['weekly'],
+        'alerts': [{k: a[k] for k in ('id', 'topic_label', 'tg_user_name', 'op', 'target', 'created_at',
+                                      'fired_at', 'fired_value', 'active')} for a in alerts],
         'has_key': bool(s['gemini_key']), 'key_hint': ('…' + s['gemini_key'][-4:]) if s['gemini_key'] else '',
         'bot_username': b['bot_username'], 'has_bot_token': bool(b['bot_token']),
         'status': status,
@@ -1371,16 +1388,47 @@ def api_assistant_save():
         'groups': [g for g in (data.get('groups') or []) if g in valid_groups],
         'model': model,
         'daily_limit': data.get('daily_limit', cur['daily_limit']),
+        'alert_limit': data.get('alert_limit', cur['alert_limit']),
+        'weekly': data.get('weekly') or cur['weekly'],
     })
-    try:
-        cur['daily_limit'] = max(0, min(int(cur['daily_limit']), 1000))
-    except (TypeError, ValueError):
-        cur['daily_limit'] = 20
     with open(assistant_settings_path(uid), 'w', encoding='utf-8') as f:
         json.dump(cur, f, ensure_ascii=False, indent=2)
+    # نرمال‌سازی (محدوده‌ها، فرمت ساعت) با همان loader و ذخیره‌ی نتیجه
+    norm = load_assistant_settings(uid)
+    with open(assistant_settings_path(uid), 'w', encoding='utf-8') as f:
+        json.dump(norm, f, ensure_ascii=False, indent=2)
     if bot_assistant:
         bot_assistant.refresh()
     return jsonify({'ok': True})
+
+
+@app.route('/api/assistant/weekly_test', methods=['POST'])
+@login_required
+def api_assistant_weekly_test():
+    """ارسال فوری گزارش هفتگی در تالار گروه (آزمایشی)."""
+    uid = cur_uid()
+    data = request.get_json(silent=True) or {}
+    g = find_group(load_user_config(uid), str(data.get('group_id') or ''))
+    if not g or not g.get('telegram_id'):
+        return jsonify({'ok': False, 'msg': 'گروه متصل پیدا نشد'}), 400
+    b = load_board_settings(uid)
+    if not b['bot_token']:
+        return jsonify({'ok': False, 'msg': 'توکن ربات تنظیم نشده'}), 400
+    import bot_assistant as ba
+    if ba._run_coro is None and bot_assistant is not None:
+        ba._run_coro = lambda coro, timeout=40: tg_run(coro, timeout=timeout)
+    entry = {'uid': uid, 'bot_token': b['bot_token'], 'bot_username': b['bot_username'],
+             'settings': load_assistant_settings(uid), 'groups': load_user_config(uid).get('groups') or []}
+    def _run():
+        try:
+            r = ba.send_weekly(entry, g)
+            ba.log_event(uid, 'weekly', user='test', q=g.get('title', ''),
+                         error='' if r.get('ok') else r.get('description', ''))
+        except Exception as e:
+            ba.log_event(uid, 'weekly', user='test', q=g.get('title', ''), error=str(e))
+    # Gemini + رندر چارت چند ثانیه طول می‌کشد؛ worker تک‌نخی gunicorn را بلاک نکن
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({'ok': True, 'msg': 'گزارش در حال ساخت است و تا چند ثانیهٔ دیگر در تالار ارسال می‌شود'})
 
 
 @app.route('/api/assistant/test', methods=['POST'])
@@ -1394,11 +1442,106 @@ def api_assistant_test():
     if not q or not g:
         return jsonify({'ok': False, 'msg': 'سؤال و گروه لازم است'}), 400
     import bot_assistant as ba
+    import base64
+    if ba._run_coro is None:
+        ba._run_coro = lambda coro, timeout=40: tg_run(coro, timeout=timeout)
     t0 = time.time()
-    res = ba.answer_question(uid, g, load_assistant_settings(uid), q)
-    return jsonify({'ok': True, 'html': res['html'], 'plan': res.get('plan'),
+    res = ba.answer_question(uid, g, load_assistant_settings(uid), q, with_chart=True)
+    html_out = res['html']
+    intent = (res.get('plan') or {}).get('intent')
+    if intent in ('alert_set', 'alert_list'):
+        html_out = ('🔔 درخواست هشدار تشخیص داده شد: ' + json.dumps(res.get('plan'), ensure_ascii=False)
+                    + '\nهشدار به هویت تلگرام نیاز دارد؛ آن را در گروه با /ask بسازید.')
+    png = res.get('png')
+    return jsonify({'ok': True, 'html': html_out, 'plan': res.get('plan'),
                     'used_llm': res.get('used_llm'), 'error': res.get('error', ''),
+                    'chart': ('data:image/png;base64,' + base64.b64encode(png).decode()) if png else '',
                     'ms': int((time.time() - t0) * 1000)})
+
+
+# ── Mini App: پرسش از داخل تابلو (فقط داخل تلگرام، با تأیید initData) ──
+_miniapp_charts: dict[str, tuple[float, bytes]] = {}
+
+
+def verify_webapp_init_data(init_data: str, bot_token: str, max_age: int = 86400) -> dict | None:
+    """الگوریتم رسمی Telegram WebApp: secret = HMAC_SHA256(key='WebAppData', msg=bot_token)."""
+    from urllib.parse import parse_qsl
+    if not init_data or not bot_token:
+        return None
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+    except ValueError:
+        return None
+    received = pairs.pop('hash', '')
+    if not received:
+        return None
+    check = '\n'.join(f'{k}={v}' for k, v in sorted(pairs.items()))
+    secret = hmac.new(b'WebAppData', bot_token.encode(), hashlib.sha256).digest()
+    calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(calc, received):
+        return None
+    try:
+        if time.time() - int(pairs.get('auth_date', '0')) > max_age:
+            return None
+        user = json.loads(pairs.get('user') or '{}')
+    except (ValueError, TypeError):
+        return None
+    return user if user.get('id') else None
+
+
+@app.route('/api/public/<token>/ask', methods=['POST'])
+def api_public_ask(token: str):
+    u = db_user_by_public_token(token)
+    if not u:
+        return jsonify({'ok': False, 'msg': 'invalid token'}), 404
+    uid = int(u['tg_id'])
+    data = request.get_json(silent=True) or {}
+    b = load_board_settings(uid)
+    tg_user = verify_webapp_init_data(str(data.get('initData') or ''), b['bot_token'])
+    if not tg_user:
+        return jsonify({'ok': False, 'msg': 'پرسیدن فقط از داخل تلگرام ممکن است.'}), 403
+    s = load_assistant_settings(uid)
+    if not s['enabled'] or not s['groups']:
+        return jsonify({'ok': False, 'msg': 'دستیار هوشمند فعال نیست.'}), 400
+    q = str(data.get('question') or '').strip()[:500]
+    if not q:
+        return jsonify({'ok': False, 'msg': 'سؤال خالی است'}), 400
+    groups = load_user_config(uid).get('groups') or []
+    g = next((x for x in groups if x.get('id') in s['groups']), None)
+    if not g:
+        return jsonify({'ok': False, 'msg': 'گروهی برای دستیار انتخاب نشده'}), 400
+    import bot_assistant as ba
+    ok, why = ba.consume_quota(uid, int(tg_user['id']), s)
+    if not ok:
+        return jsonify({'ok': False, 'msg': 'کمی صبر کنید و دوباره بپرسید.' if why == 'cooldown' else why}), 429
+    if ba._run_coro is None:
+        ba._run_coro = lambda coro, timeout=40: tg_run(coro, timeout=timeout)
+    res = ba.answer_question(uid, g, s, q, with_chart=True)
+    intent = (res.get('plan') or {}).get('intent')
+    html_out = res['html']
+    if intent in ('alert_set', 'alert_list'):
+        html_out = '🔔 برای ساخت یا دیدن هشدار، در گروه بنویسید: <code>/ask ' + \
+                   __import__('html').escape(q) + '</code>'
+    chart_url = ''
+    if res.get('png'):
+        now = time.time()
+        for k in [k for k, (ts, _) in _miniapp_charts.items() if now - ts > 600]:
+            _miniapp_charts.pop(k, None)
+        cid = secrets.token_urlsafe(12)
+        _miniapp_charts[cid] = (now, res['png'])
+        chart_url = url_for('api_public_ask_chart', token=token, cid=cid)
+    ba.log_event(uid, 'miniapp', user=tg_user.get('username') or tg_user.get('first_name') or '',
+                 q=q[:200], intent=intent, llm=res.get('used_llm'), error=res.get('error', ''))
+    return jsonify({'ok': True, 'html': html_out, 'chart': chart_url})
+
+
+@app.route('/api/public/<token>/ask_chart/<cid>')
+def api_public_ask_chart(token: str, cid: str):
+    item = _miniapp_charts.get(cid)
+    if not item or not db_user_by_public_token(token):
+        return 'not found', 404
+    from flask import Response
+    return Response(item[1], mimetype='image/png', headers={'Cache-Control': 'private, max-age=600'})
 
 
 @app.route('/api/groups/<group_id>/board_button', methods=['POST'])

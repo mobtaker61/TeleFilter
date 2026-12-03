@@ -75,6 +75,27 @@
   .time { font-size: 10.5px; color: var(--muted); margin-top: 6px; display: flex; justify-content: space-between; gap: 6px; }
 
   .state { text-align: center; color: var(--muted); padding: 60px 20px; font-size: 14px; }
+
+  /* ── Ask (Mini App only) ── */
+  .ask-fab { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom));
+    background: #7c3aed; color: #fff; border: 0; border-radius: 999px; padding: 12px 22px; font: inherit;
+    font-weight: 700; font-size: 15px; box-shadow: 0 8px 24px rgba(124, 58, 237, .35); cursor: pointer; display: none; z-index: 5; }
+  .sheet-bg { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); display: none; z-index: 10; }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 86vh; overflow: auto; background: var(--card);
+    border-radius: 22px 22px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+    transform: translateY(100%); transition: transform .25s ease; z-index: 11; max-width: 760px; margin: 0 auto; }
+  .sheet.open { transform: translateY(0); }
+  .sheet h3 { font-size: 16px; margin-bottom: 10px; }
+  .ask-row { display: flex; gap: 8px; }
+  .ask-row input { flex: 1; min-width: 0; font: inherit; font-size: 15px; padding: 11px 12px; border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, .5); background: var(--bg); color: var(--text); }
+  .ask-row button { font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 0 16px; background: #7c3aed; color: #fff; }
+  .ask-row button:disabled { opacity: .5; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+  .chip { font-size: 12px; padding: 5px 10px; border-radius: 999px; background: var(--bg); color: var(--text); cursor: pointer; border: 0; font-family: inherit; }
+  .answer { margin-top: 12px; font-size: 14px; line-height: 1.9; white-space: pre-wrap; }
+  .answer img { width: 100%; border-radius: 12px; margin-bottom: 8px; }
+  body.has-ask { padding-bottom: 90px; }
   footer { text-align: center; font-size: 10.5px; color: var(--muted); margin-top: 22px; }
 </style>
 </head>
@@ -90,6 +111,23 @@
 <div class="grid" id="grid"></div>
 <div class="state" id="state">در حال بارگذاری…</div>
 <footer>TeleFilter · به‌روزرسانی خودکار</footer>
+
+<button class="ask-fab" id="askFab">💬 بپرس از دستیار</button>
+<div class="sheet-bg" id="sheetBg"></div>
+<div class="sheet" id="sheet">
+  <h3>🤖 دستیار نرخ</h3>
+  <div class="ask-row">
+    <input type="text" id="askInput" placeholder="مثلاً: طلا و دلار در ۱۰ روز گذشته نسبت به هم" maxlength="300">
+    <button id="askBtn">بپرس</button>
+  </div>
+  <div class="chips">
+    <button class="chip">۳ ماه پیش دلار تهران چند بود؟</button>
+    <button class="chip">نمودار طلا در یک ماه اخیر</button>
+    <button class="chip">۱۰ میلیون تومان چند درهم؟</button>
+    <button class="chip">روند انس طلا در هفته گذشته</button>
+  </div>
+  <div class="answer" id="answer"></div>
+</div>
 
 <script>
 (function () {
@@ -287,6 +325,45 @@
   document.addEventListener('visibilitychange', () => { document.hidden ? stop() : start(); });
   setInterval(updateDateLine, 60000);
   updateDateLine();
+
+  // ── Ask (فقط داخل تلگرام؛ سرور initData را تأیید می‌کند) ──
+  const inTelegram = !!(tg && tg.initData);
+  const fab = document.getElementById('askFab');
+  const sheet = document.getElementById('sheet');
+  const sheetBg = document.getElementById('sheetBg');
+  const askInput = document.getElementById('askInput');
+  const askBtn = document.getElementById('askBtn');
+  const answer = document.getElementById('answer');
+  function openSheet() { sheetBg.style.display = 'block'; requestAnimationFrame(() => sheet.classList.add('open')); setTimeout(() => askInput.focus(), 250); }
+  function closeSheet() { sheet.classList.remove('open'); setTimeout(() => { sheetBg.style.display = 'none'; }, 250); }
+  async function ask() {
+    const q = askInput.value.trim();
+    if (!q || askBtn.disabled) return;
+    askBtn.disabled = true;
+    answer.textContent = '⏳ در حال بررسی…';
+    try {
+      const r = await fetch('/api/public/' + encodeURIComponent(token) + '/ask', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q, initData: tg.initData }),
+      });
+      const d = await r.json();
+      if (!d.ok) { answer.textContent = d.msg || 'خطا'; }
+      else {
+        answer.innerHTML = (d.chart ? '<img src="' + d.chart + '" alt="">' : '') + d.html;
+        if (tg.HapticFeedback) { try { tg.HapticFeedback.notificationOccurred('success'); } catch (e) {} }
+      }
+    } catch (e) { answer.textContent = 'خطای شبکه — دوباره تلاش کنید.'; }
+    askBtn.disabled = false;
+  }
+  if (inTelegram && token) {
+    fab.style.display = 'block';
+    document.body.classList.add('has-ask');
+    fab.addEventListener('click', openSheet);
+    sheetBg.addEventListener('click', closeSheet);
+    askBtn.addEventListener('click', ask);
+    askInput.addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
+    document.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { askInput.value = c.textContent; ask(); }));
+  }
 
   if (!token) {
     state.textContent = 'توکن تابلو مشخص نیست. لینک را از پنل TeleFilter بگیرید.';

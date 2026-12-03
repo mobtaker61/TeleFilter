@@ -21,20 +21,28 @@ logger = logging.getLogger('telefilter.apex_chart')
 _PW_READY: bool | None = None
 _LOAD_ERROR: str = ''
 _browser = None
+_browser_loop = None
 _playwright = None
 _init_lock: asyncio.Lock | None = None
+_lock_loop = None       # event loopی که lock و browser به آن وابسته‌اند
 
 
 def _get_lock() -> asyncio.Lock:
-    global _init_lock
-    if _init_lock is None:
+    global _init_lock, _lock_loop
+    loop = asyncio.get_running_loop()
+    if _init_lock is None or _lock_loop is not loop:
         _init_lock = asyncio.Lock()
+        _lock_loop = loop
     return _init_lock
 
 
 async def _ensure_browser(force: bool = False) -> bool:
-    global _PW_READY, _LOAD_ERROR, _browser, _playwright
+    global _PW_READY, _LOAD_ERROR, _browser, _playwright, _browser_loop
 
+    loop = asyncio.get_running_loop()
+    if _browser is not None and _browser_loop is not loop:
+        # browser روی loop دیگری ساخته شده و این‌جا قابل استفاده نیست → از نو
+        _browser, _playwright, _PW_READY = None, None, None
     async with _get_lock():
         if not force and _PW_READY is True and _browser is not None:
             try:
@@ -76,6 +84,7 @@ async def _ensure_browser(force: bool = False) -> bool:
             )
             _PW_READY = True
             _LOAD_ERROR = ''
+            _browser_loop = loop
             logger.info("playwright chromium launched ok")
             return True
         except Exception as e:
@@ -279,6 +288,84 @@ async def render_chart_png(
             await ctx.close()
     except Exception as e:
         logger.error("apex render failed: %s", e, exc_info=True)
+        return None
+
+
+_MULTI_TEMPLATE = """<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="UTF-8">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700&display=swap');
+  * { box-sizing: border-box; font-family: 'Vazirmatn', sans-serif; }
+  body { margin: 0; background: #fff; }
+  .wrap { width: 960px; padding: 18px 22px 10px; background: #fff; }
+  .ttl { font-size: 22px; font-weight: 700; color: #1e293b; }
+  .sub { font-size: 12px; color: #64748b; margin: 4px 0 6px; }
+  #chart { width: 100%; height: 440px; }
+  .ftr { font-size: 10px; color: #94a3b8; text-align: center; margin-top: 4px; }
+</style></head>
+<body><div class="wrap">
+  <div class="ttl">__TITLE__</div>
+  <div class="sub">__SUBTITLE__</div>
+  <div id="chart"></div>
+  <div class="ftr">TeleFilter · __FOOTER__</div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1/dist/apexcharts.min.js"></script>
+<script>
+  const SERIES = __SERIES__;
+  const NORMALIZED = __NORMALIZED__;
+  function fmt(n) {
+    if (n == null) return '';
+    if (NORMALIZED) return Number(n).toFixed(1);
+    return Number(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) < 10 ? 4 : 2 });
+  }
+  const single = SERIES.length === 1;
+  const chart = new ApexCharts(document.querySelector('#chart'), {
+    chart: { type: single ? 'area' : 'line', height: 440, fontFamily: 'Vazirmatn, sans-serif',
+             animations: { enabled: false }, toolbar: { show: false }, zoom: { enabled: false } },
+    series: SERIES,
+    colors: ['#1e40af', '#f59e0b', '#16a34a', '#dc2626', '#7c3aed'],
+    stroke: { curve: 'smooth', width: single ? 2.8 : 2.4 },
+    fill: single ? { type: 'gradient', gradient: { shadeIntensity: 1, opacityFrom: .35, opacityTo: 0, stops: [0, 90, 100] } }
+                 : { type: 'solid', opacity: 1 },
+    dataLabels: { enabled: false }, markers: { size: 0 },
+    grid: { borderColor: '#e2e8f0', strokeDashArray: 3 },
+    xaxis: { type: 'datetime', labels: { datetimeUTC: false, style: { fontSize: '11px' } }, axisBorder: { show: false } },
+    yaxis: { opposite: true, labels: { style: { fontSize: '11px' }, formatter: v => fmt(v) } },
+    annotations: NORMALIZED ? { yaxis: [{ y: 100, borderColor: '#94a3b8', strokeDashArray: 4 }] } : {},
+    legend: { show: !single, position: 'top', horizontalAlign: 'right', fontSize: '13px', fontWeight: 600 },
+    tooltip: { enabled: false },
+  });
+  chart.render().then(() => { window.__APEX_RENDERED = true; });
+</script></body></html>
+"""
+
+
+async def render_multi_chart_png(chart: dict, subtitle: str = '', timeout_ms: int = 20000) -> bytes | None:
+    """chart = {'title', 'normalized', 'series': [{'name', 'points': [(epoch_ms, value), ...]}]}"""
+    series = [{'name': s['name'], 'data': [{'x': int(t), 'y': v} for t, v in s.get('points') or []]}
+              for s in chart.get('series') or [] if s.get('points')]
+    if not series or not await _ensure_browser():
+        return None
+    html = (_MULTI_TEMPLATE
+            .replace('__TITLE__', _esc(chart.get('title') or 'Rate Chart'))
+            .replace('__SUBTITLE__', _esc(subtitle))
+            .replace('__FOOTER__', _esc(time.strftime('%Y-%m-%d %H:%M')))
+            .replace('__NORMALIZED__', 'true' if chart.get('normalized') else 'false')
+            .replace('__SERIES__', json.dumps(series, ensure_ascii=False)))
+    try:
+        ctx = await _browser.new_context(viewport={'width': 1000, 'height': 580})
+        page = await ctx.new_page()
+        try:
+            await page.set_content(html, wait_until='networkidle', timeout=timeout_ms)
+            await page.wait_for_function('window.__APEX_RENDERED === true', timeout=timeout_ms)
+            await page.wait_for_timeout(300)
+            el = await page.query_selector('.wrap')
+            return await (el or page).screenshot(type='png')
+        finally:
+            await page.close()
+            await ctx.close()
+    except Exception as e:
+        logger.error('apex multi render failed: %s', e, exc_info=True)
         return None
 
 

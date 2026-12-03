@@ -105,12 +105,15 @@ def _post(api_key: str, model: str, body: dict, timeout: int, allow_empty: bool 
 _PARSE_SYSTEM = """You convert Persian (Farsi) questions about currency/gold rates into a JSON query plan.
 Never answer the question and never invent numbers. Output ONLY a JSON object:
 {
-  "intent": "latest" | "point" | "range" | "compare" | "convert" | "unknown",
+  "intent": "latest" | "point" | "range" | "compare" | "convert" | "chart" | "correlate"
+            | "alert_set" | "alert_list" | "unknown",
   "topics": [topic_id, ...],
   "date":  DateSpec or null,
   "start": DateSpec or null,
   "end":   DateSpec or null,
-  "amount": number or null
+  "amount": number or null,
+  "direction": "to_toman" | "from_toman" | "cross" | null,
+  "target": number or null
 }
 DateSpec is one of:
   {"ago": {"n": <int>, "unit": "hour"|"day"|"week"|"month"|"year"}}
@@ -122,7 +125,16 @@ Rules:
 - intent "point": price at a specific past moment ("۳ ماه پیش", "دیروز", "اول آذر") → fill "date".
 - intent "range": trend/min/max/change over a period ("هفته گذشته", "از اول مهر تا الان", "بیشترین قیمت ماه پیش") → fill "start" and "end" (end defaults to {"today": true}).
 - intent "compare": compare two topics now (e.g. Herat dollar vs Tehran dollar).
-- intent "convert": "500 درهم چند تومان" → amount=500 and topics=[the matching topic].
+- intent "convert" (all rates are in Toman):
+    "500 درهم چند تومان" → amount=500, direction "to_toman", topics=[dirham].
+    "10 میلیون تومان چند درهم" → amount=10000000, direction "from_toman", topics=[dirham].
+    "100 دلار چند درهم" → amount=100, direction "cross", topics=[dollar, dirham] (source first).
+  Expand Persian multipliers: هزار=1e3, میلیون=1e6, میلیارد=1e9.
+- intent "chart": the user asks for a chart/graph/نمودار → topics + start/end (default last 1 month).
+- intent "correlate": how two or more rates moved RELATIVE TO EACH OTHER (نسبت به هم، همسو، همبستگی،
+  رابطه، وقتی طلا بالا رفت دلار چه کرد) → topics (≥2) + start/end (default last 30 days).
+- intent "alert_set": "وقتی دلار از ۳۰۰ هزار رد شد خبرم کن" → topics=[one topic], target=300000.
+- intent "alert_list": the user wants to see their price alerts.
 - topics MUST be ids from the provided list. Map synonyms: "دلار"/"دلار ایران"/"دلار آزاد" → the Tehran dollar if present (if both Herat and Tehran exist and the user says only "دلار", choose Tehran); "اونس" → انس; "طلا" alone → gram gold if present.
 - A Jalali month name without a year means the most recent such date not in the future (today is given).
 - If the question is not about rates, use intent "unknown" and topics [].
@@ -168,11 +180,16 @@ _ANSWER_SYSTEM = """تو دستیار تحلیل نرخ ارز و طلا در ی
 و روند را تفسیر کند (مثلاً جهت و شدت تغییر، فاصله تا بیشترین/کمترین، مقایسه با امروز).
 اگر داده ناقص است یا تاریخ دقیق در دسترس نبود (gap_days یا before_data_start)، صادقانه بگو.
 اعداد را با جداکننده‌ی هزارگان و درصدها را با حداکثر دو رقم اعشار بنویس.
-توصیه‌ی خرید/فروش یا پیش‌بینی قطعی نده. بدون عنوان، بدون فهرست، بدون markdown، بدون ایموجی."""
+توصیه‌ی خرید/فروش یا پیش‌بینی قطعی نده. بدون عنوان، بدون فهرست، بدون markdown، بدون ایموجی.
+اگر بخش correlation وجود دارد: روند هر ارز را نسبت به دیگری تفسیر کن — کدام بیشتر رشد/افت کرد،
+آیا هم‌جهت حرکت کرده‌اند (ضریب همبستگی بازده‌ها: نزدیک ۱ همسو، نزدیک ۰ بی‌ارتباط، منفی معکوس)،
+چند درصد از روزها هم‌جهت بوده‌اند و کدام نوسان بیشتری داشته. ضریب را با زبان ساده توضیح بده.
+اگر بخش conversion وجود دارد، فقط یک جمله‌ی کوتاه درباره‌ی نرخ استفاده‌شده و زمانش بنویس."""
 
 
 def write_answer(api_key: str, model: str, question: str, facts: dict) -> str:
-    user = f"سؤال کاربر: {question}\n\nداده‌ها (JSON):\n{json.dumps(facts, ensure_ascii=False)}"
+    public = {k: v for k, v in facts.items() if not str(k).startswith('_')}   # داده‌ی خام چارت نه
+    user = f"سؤال کاربر: {question}\n\nداده‌ها (JSON):\n{json.dumps(public, ensure_ascii=False)}"
     txt = _gemini(api_key, model, _ANSWER_SYSTEM, user, json_mode=False, temperature=0.4, max_tokens=450)
     return txt.replace('**', '').replace('__', '').strip()
 
