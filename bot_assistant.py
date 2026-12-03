@@ -239,6 +239,9 @@ def _handle_message(token: str, bot_username: str, msg: dict):
         r = bot_api(token, 'sendMessage', {**send_base, 'text': text, 'parse_mode': 'HTML'})
     if r.get('ok') and not res.get('error'):
         _cache[cache_key] = (now, text)
+    logger.info('answered chat=%s intent=%s topics=%s llm=%s ms=%d sent=%s err=%s', chat['id'],
+                (res.get('plan') or {}).get('intent'), (res.get('plan') or {}).get('topics'), res.get('used_llm'),
+                int((time.time() - t0) * 1000), r.get('ok'), res.get('error') or r.get('description', ''))
     log_event(uid, 'ask', user=who, q=question[:200], intent=(res.get('plan') or {}).get('intent'),
               llm=res.get('used_llm'), ms=int((time.time() - t0) * 1000),
               error=res.get('error') or ('' if r.get('ok') else r.get('description', '')))

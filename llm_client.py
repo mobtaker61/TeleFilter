@@ -126,6 +126,8 @@ Rules:
 - topics MUST be ids from the provided list. Map synonyms: "دلار"/"دلار ایران"/"دلار آزاد" → the Tehran dollar if present (if both Herat and Tehran exist and the user says only "دلار", choose Tehran); "اونس" → انس; "طلا" alone → gram gold if present.
 - A Jalali month name without a year means the most recent such date not in the future (today is given).
 - If the question is not about rates, use intent "unknown" and topics [].
+- Several currencies in one question → ONE object with all their ids in "topics" (never an array of objects).
+- "وضعیت/روند X در ۱۰ روز (اخیر)" → intent "range" with start {"ago": {"n": 10, "unit": "day"}}.
 """
 
 
@@ -144,6 +146,17 @@ def parse_question(api_key: str, model: str, question: str, catalog: list[dict],
         if s < 0 or e <= s:
             raise LLMError(f'bad JSON: {raw[:120]}')
         plan = json.loads(raw[s:e + 1])
+    # بعضی مدل‌ها شیء را داخل آرایه برمی‌گردانند: [{...}] یا چند plan → ادغام topics
+    if isinstance(plan, list):
+        objs = [p for p in plan if isinstance(p, dict)]
+        if not objs:
+            raise LLMError('plan is not an object')
+        merged = dict(objs[0])
+        for p in objs[1:]:
+            for t in p.get('topics') or []:
+                if t not in merged.setdefault('topics', []):
+                    merged['topics'].append(t)
+        plan = merged
     if not isinstance(plan, dict):
         raise LLMError('plan is not an object')
     return plan

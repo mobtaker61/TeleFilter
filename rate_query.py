@@ -279,26 +279,33 @@ def match_topics(text: str, catalog: list[dict]) -> list[int]:
     for k, v in aliases.items():
         if k in q:
             q += ' ' + v
-    scored = []
+    q_words = set(q.split())
+    cands = []      # (topic_id, matched words, all words)
     for t in catalog:
-        words = [w for w in _norm(t['label'] + ' ' + t['name']).split() if len(w) > 1]
-        score = sum(1 for w in set(words) if w in q)
-        if score:
-            scored.append((score, t['topic_id']))
-    if not scored:
+        words = {w for w in _norm(t['label'] + ' ' + t['name']).split() if len(w) > 1}
+        # تطبیق کامل یا پیشوند کلمه (طلای، درهمی) — نه زیررشته («انس» در «افغانستان»)
+        matched = {w for w in words if w in q_words or (len(w) > 2 and any(x.startswith(w) for x in q_words))}
+        if matched:
+            cands.append((t['topic_id'], frozenset(matched), words))
+    if not cands:
         return []
-    best = max(s for s, _ in scored)
-    tied = [tid for s, tid in sorted(scored, key=lambda x: -x[0]) if s == best]
-    # فقط وقتی ابهام واقعی است (هر کاندید فقط با یک کلمه مثل «دلار» آمده):
-    # «دلار» تنها → دلار تهران، «طلا» تنها → طلای گرمی. «دلار هرات و تهران» هر دو را نگه می‌دارد.
-    if len(tied) > 1 and best == 1:
-        by_id = {t['topic_id']: _norm(t['label'] + ' ' + t['name']) for t in catalog}
-        for word, pref in (('دلار', 'تهران'), ('طلا', 'گرمی')):
-            if word in q:
-                keep = [tid for tid in tied if pref in by_id[tid]]
-                if keep:
-                    return keep
-    return tied
+    # کاندیدی که کلمه‌های تطبیقش زیرمجموعه‌ی سخت کاندید دیگری است حذف می‌شود:
+    # «دلار هرات» → هرات {دلار،هرات} تهران {دلار} را کنار می‌زند؛ «انس طلا» → گرمی حذف.
+    cands = [c for c in cands if not any(c[1] < o[1] for o in cands)]
+    # کاندیدهایی با دقیقاً همان کلمه‌های تطبیق = ابهام واقعی («دلار» تنها، «طلا» تنها) → پیش‌فرض
+    prefs = {'دلار': 'تهران', 'طلا': 'گرمی'}
+    out = []
+    groups: dict[frozenset, list] = {}
+    for c in cands:
+        groups.setdefault(c[1], []).append(c)
+    for matched, group in groups.items():
+        if len(group) > 1:
+            pref = next((prefs[w] for w in matched if w in prefs), None)
+            keep = [c for c in group if pref and pref in c[2]]
+            group = keep or group
+        out.extend(c[0] for c in group)
+    order = {t['topic_id']: i for i, t in enumerate(catalog)}
+    return sorted(out, key=lambda tid: order[tid])
 
 
 _UNIT_WORDS = {'روز': 'day', 'هفته': 'week', 'ماه': 'month', 'سال': 'year', 'ساعت': 'hour'}
@@ -320,6 +327,10 @@ def heuristic_plan(text: str, catalog: list[dict]) -> dict:
             plan.update(intent='range', start=spec, end={'today': True})
         else:
             plan.update(intent='point', date=spec)
+    elif re.search(r'(?:در|طی|توی|این)\s*(\d+|' + '|'.join(_NUM_WORDS) + r')\s*(روز|هفته|ماه|سال)', t):
+        m2 = re.search(r'(?:در|طی|توی|این)\s*(\d+|' + '|'.join(_NUM_WORDS) + r')\s*(روز|هفته|ماه|سال)', t)
+        n = int(m2.group(1)) if m2.group(1).isdigit() else _NUM_WORDS[m2.group(1)]
+        plan.update(intent='range', start={'ago': {'n': n, 'unit': _UNIT_WORDS[m2.group(2)]}}, end={'today': True})
     elif re.search(r'دیروز', t):
         plan.update(intent='point', date={'ago': {'n': 1, 'unit': 'day'}})
     elif re.search(r'(هفته|ماه|سال)\s*(گذشته|اخیر|پیش)', t):
