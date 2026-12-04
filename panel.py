@@ -1286,6 +1286,7 @@ def api_board_extension():
     import io
     import zipfile
     uid = cur_uid()
+    firefox = request.args.get('browser') == 'firefox'
     _remember_base_url(uid)
     tok = db_get_or_create_public_token(uid)
     s = load_board_settings(uid)
@@ -1308,12 +1309,22 @@ def api_board_extension():
                     with open(full, 'r', encoding='utf-8') as f:
                         man = json.load(f)
                     man['host_permissions'] = [base + '/*']
+                    if firefox:
+                        # Firefox (MV3) هنوز service worker ندارد → background scripts + شناسهٔ gecko
+                        man['background'] = {'scripts': ['config.js', 'common.js', 'background.js']}
+                        man['browser_specific_settings'] = {'gecko': {
+                            'id': 'rate-board@ronibot.com',
+                            'strict_min_version': '128.0',
+                            'data_collection_permissions': {'required': ['none']},
+                        }}
                     z.writestr(rel, json.dumps(man, ensure_ascii=False, indent=2))
+                elif rel == 'README.md':
+                    continue
                 else:
                     z.write(full, rel)
     buf.seek(0)
     return send_file(buf, mimetype='application/zip', as_attachment=True,
-                     download_name='telefilter-board-extension.zip')
+                     download_name='telefilter-board-firefox.zip' if firefox else 'telefilter-board-extension.zip')
 
 
 @app.route('/api/board/settings', methods=['POST'])

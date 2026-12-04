@@ -1,5 +1,6 @@
-// service worker: هر دقیقه نرخ منتخب را روی آیکن افزونه می‌نویسد
-importScripts('config.js', 'common.js');
+// service worker (Chrome/Edge/Safari) یا background script (Firefox):
+// هر دقیقه نرخ منتخب را روی آیکن افزونه می‌نویسد
+if (typeof importScripts === 'function' && !self.TF) importScripts('config.js', 'common.js');
 
 const COLORS = { up: '#16a34a', down: '#dc2626', flat: '#475569', new: '#475569' };
 

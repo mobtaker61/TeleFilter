@@ -962,9 +962,14 @@
             <span class="text-muted">نرخ منتخب روی آیکن مرورگر + تابلو با یک کلیک. نصب: zip را باز کنید ←
               <code dir="ltr">chrome://extensions</code> ← Developer mode ← Load unpacked ← پوشهٔ باز‌شده.</span>
           </div>
-          <a class="btn btn-sm btn-primary text-nowrap" href="/api/board/extension.zip" download>
-            <i class="bi bi-download"></i> دانلود
-          </a>
+          <div class="d-flex flex-column gap-1">
+            <a class="btn btn-sm btn-primary text-nowrap" href="/api/board/extension.zip" download>
+              <i class="bi bi-download"></i> Chrome / Edge / Safari
+            </a>
+            <a class="btn btn-sm btn-outline-primary text-nowrap" href="/api/board/extension.zip?browser=firefox" download>
+              <i class="bi bi-download"></i> Firefox
+            </a>
+          </div>
         </div>
         <details class="mt-3" id="boardSettingsBox">
           <summary class="small fw-bold" style="cursor:pointer">
