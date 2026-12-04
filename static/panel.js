@@ -69,6 +69,7 @@ function serializeSource(s) {
     value_regex: s.value_regex || '',
     enabled: s.enabled !== false,
     clean_text: !!s.clean_text,
+    value_formula: (s.value_formula || '').trim(),
   };
   if (out.type === 'api') {
     out.connection = s.connection || '';
@@ -851,7 +852,9 @@ function syncTopics() {
 
 // ── Sources & filters (topic detail) ────────────────────
 function addSource() {
-  ensureCfg().sources.push({ chat: '', filters: [], value_regex: '', enabled: true, clean_text: false });
+  ensureCfg().sources.push({
+    chat: '', filters: [], value_regex: '', enabled: true, clean_text: false, value_formula: '',
+  });
   renderTopicDetail();
   markDirty();
 }
@@ -866,7 +869,7 @@ async function addApiSource() {
   const c = apiConns[0];
   const p = apiPresets[c.provider] || {};
   ensureCfg().sources.push({
-    type: 'api', chat: '', filters: [], value_regex: '', enabled: true, clean_text: false,
+    type: 'api', chat: '', filters: [], value_regex: '', enabled: true, clean_text: false, value_formula: '',
     connection: c.id, endpoint: p.endpoint || '', value_path: p.value_path || '', time_path: p.time_path || '',
   });
   renderTopicDetail();
@@ -924,6 +927,7 @@ function renderApiSourceCard(src, si, isEnabled, cfg) {
                      oninput="updateApiSource(${si}, 'time_path', this.value)" placeholder="updatedAt">
             </div>
           </div>
+          ${renderValueFormulaField(src, si)}
           <div class="small text-muted mt-2">
             <i class="bi bi-clock me-1"></i>هر ${minutes} دقیقه یک درخواست (≈ ${Math.ceil(60 / minutes)} در ساعت)
             ${conn && conn.hourly_limit ? ` — سقف «${esc(conn.name)}»: ${conn.hourly_limit} در ساعت` : ''}
@@ -952,10 +956,13 @@ async function testApiSource(si) {
       body: JSON.stringify({
         connection: src.connection, endpoint: src.endpoint,
         value_path: src.value_path, time_path: src.time_path,
+        value_formula: src.value_formula || '',
       }),
     })).json();
     if (d.ok) {
-      outEl.innerHTML = `<span class="text-success">✓ مقدار: <b>${esc(String(d.value))}</b> <small class="text-muted" dir="ltr">${esc(d.time)}</small></span>`;
+      const formulaNote = (src.value_formula || '').trim() && d.raw_value != null && d.raw_value !== d.value
+        ? ` <small class="text-muted">(خام: ${esc(String(d.raw_value))})</small>` : '';
+      outEl.innerHTML = `<span class="text-success">✓ مقدار: <b>${esc(String(d.value))}</b>${formulaNote} <small class="text-muted" dir="ltr">${esc(d.time)}</small></span>`;
       rawEl.textContent = d.raw;
       rawEl.classList.remove('d-none');
     } else {
@@ -1092,6 +1099,24 @@ function updateSourceRegex(si, val) {
   markDirty();
 }
 
+function updateSourceFormula(si, val) {
+  ensureCfg().sources[si].value_formula = val;
+  markDirty();
+}
+
+function renderValueFormulaField(src, si) {
+  return `
+            <div class="mt-2">
+              <label class="small text-muted mb-1">
+                <i class="bi bi-calculator me-1"></i> فرمول (اختیاری) — <code dir="ltr">x</code> = عدد استخراج‌شده
+              </label>
+              <input class="form-control form-control-sm" dir="ltr"
+                     value="${esc(src.value_formula || '')}"
+                     oninput="updateSourceFormula(${si}, this.value)"
+                     placeholder="مثلاً: x/10 یا x*1000">
+            </div>`;
+}
+
 function toggleSourceEnabled(si, val) {
   ensureCfg().sources[si].enabled = !!val;
   renderTopicDetail();
@@ -1171,13 +1196,18 @@ async function testSourceRegex(si) {
   try {
     const d = await (await fetch('/api/parse_value/test', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, regex: src.value_regex || '', clean: !!src.clean_text }),
+      body: JSON.stringify({
+        text, regex: src.value_regex || '', clean: !!src.clean_text,
+        value_formula: src.value_formula || '',
+      }),
     })).json();
     const cleanedHtml = d.cleaned != null
       ? `<div class="small text-muted mt-1">پس از پاک‌سازی: <code dir="ltr">${esc(d.cleaned)}</code></div>`
       : '';
     if (d.ok) {
-      outEl.innerHTML = `<span class="text-success">✓ مقدار: <b>${d.value}</b>${d.raw ? ` <small class="text-muted">(${esc(d.raw)})</small>` : ''}</span>${cleanedHtml}`;
+      const formulaNote = (src.value_formula || '').trim() && d.raw_value != null && d.raw_value !== d.value
+        ? ` <small class="text-muted">(خام: ${esc(String(d.raw_value))})</small>` : '';
+      outEl.innerHTML = `<span class="text-success">✓ مقدار: <b>${d.value}</b>${formulaNote}${d.raw ? ` <small class="text-muted">(${esc(d.raw)})</small>` : ''}</span>${cleanedHtml}`;
     } else {
       outEl.innerHTML = `<span class="text-danger">✗ ${esc(d.msg || 'استخراج ناموفق')}</span>${cleanedHtml}`;
     }
@@ -1910,6 +1940,7 @@ function renderTopicDetail() {
                 <span class="text-muted">(حذف ایموجی/کاراکترهای دکوراتیو)</span>
               </label>
             </div>
+            ${renderValueFormulaField(src, si)}
             <div class="regex-test mt-2">
               <textarea id="regex_sample_${si}" class="form-control form-control-sm" rows="2"
                         placeholder="یک نمونه پیام از این سورس را اینجا بچسبانید برای تست…"></textarea>

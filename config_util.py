@@ -1,5 +1,8 @@
 """Normalize user config, migrate legacy format, forward stats, rate history."""
+import ast
 import json
+import math
+import operator
 import os
 import re
 import sqlite3
@@ -131,6 +134,7 @@ def _norm_source(s: dict) -> dict:
         'value_regex': str(s.get('value_regex', '') or ''),
         'enabled': bool(s.get('enabled', True)),
         'clean_text': bool(s.get('clean_text', False)),
+        'value_formula': str(s.get('value_formula', '') or '').strip(),
     }
     if out['type'] == 'api':
         # سورس API: عدد مستقیم از سرویس HTTP (اتصال در api_connections.json کاربر)
@@ -351,6 +355,77 @@ def parse_value(text: str, regex: str | None = None) -> tuple[float | None, str 
         return float(cleaned), raw.strip()
     except ValueError:
         return None, None
+
+
+class ValueFormulaError(ValueError):
+    """فرمول نامعتبر یا نتیجهٔ غیرعددی."""
+
+
+_FORMULA_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_FORMULA_UNARY = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+_FORMULA_FUNCS = {
+    'round': round,
+    'abs': abs,
+    'min': min,
+    'max': max,
+}
+
+
+def apply_value_formula(value: float, formula: str | None) -> float:
+    """اعمال فرمول اختیاری روی عدد استخراج‌شده؛ متغیر ``x`` همان مقدار است.
+
+    خالی = بدون تغییر. فقط عملگرهای حسابی و round/abs/min/max مجازند.
+    در خطا ``ValueFormulaError`` پرتاب می‌شود.
+    """
+    formula = (formula or '').strip()
+    if not formula:
+        return float(value)
+    try:
+        tree = ast.parse(formula, mode='eval')
+    except SyntaxError as e:
+        raise ValueFormulaError(f'فرمول نامعتبر: {e.msg or "syntax error"}') from None
+
+    def _eval(node):
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return node.value  # int برای round(..., ndigits) حفظ می‌شود
+        if isinstance(node, ast.Name) and node.id == 'x':
+            return float(value)
+        if isinstance(node, ast.BinOp) and type(node.op) in _FORMULA_BINOPS:
+            return _FORMULA_BINOPS[type(node.op)](_eval(node.left), _eval(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _FORMULA_UNARY:
+            return _FORMULA_UNARY[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn = _FORMULA_FUNCS.get(node.func.id)
+            if fn is None or node.keywords:
+                raise ValueFormulaError(f'تابع غیرمجاز در فرمول: {getattr(node.func, "id", "?")}')
+            args = [_eval(a) for a in node.args]
+            return fn(*args)
+        raise ValueFormulaError('فرمول فقط می‌تواند شامل x، عدد و عملگرهای حسابی باشد')
+
+    try:
+        result = float(_eval(tree))
+    except ValueFormulaError:
+        raise
+    except ZeroDivisionError:
+        raise ValueFormulaError('تقسیم بر صفر در فرمول') from None
+    except Exception as e:
+        raise ValueFormulaError(f'خطا در محاسبهٔ فرمول: {type(e).__name__}') from None
+    if not math.isfinite(result):
+        raise ValueFormulaError('نتیجهٔ فرمول عدد معتبر نیست')
+    return result
 
 
 # ══════════════════════════════════════════════════════════

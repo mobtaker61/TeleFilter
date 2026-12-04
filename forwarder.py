@@ -24,7 +24,8 @@ from telethon.utils import get_peer_id
 
 from config_util import (
     normalize_config, record_forward,
-    parse_value, record_rate, get_rates, get_rates_smart, latest_rate,
+    parse_value, apply_value_formula, ValueFormulaError,
+    record_rate, get_rates, get_rates_smart, latest_rate,
     get_last_chart_msg, save_last_chart_msg,
     get_forum_rate_msg, save_forum_rate_msg, clear_forum_rate_msg,
     get_forum_day_header, save_forum_day_header,
@@ -225,6 +226,7 @@ async def build_routes(uid: int, client, cfg: dict) -> dict:
                         'forum_rate_enabled': forum_rate_enabled,
                         'chart_label': chart_label,
                         'value_regex': '',
+                        'value_formula': str(s.get('value_formula') or '').strip(),
                         'skip_unchanged': skip_unchanged,
                         'chart_days': chart_days,
                         'max_change_percent': max_change_pct,
@@ -267,6 +269,7 @@ async def build_routes(uid: int, client, cfg: dict) -> dict:
                         'forum_rate_enabled': forum_rate_enabled,
                         'chart_label': chart_label,
                         'value_regex': value_regex,
+                        'value_formula': str(s.get('value_formula') or '').strip(),
                         'skip_unchanged': skip_unchanged,
                         'chart_days': chart_days,
                         'max_change_percent': max_change_pct,
@@ -319,6 +322,23 @@ def _matches(text: str, filters: list) -> bool:
         if all(p.lower() in text for p in r):
             return True
     return False
+
+
+def _apply_route_formula(uid: int, route: dict, value: float | None) -> float | None:
+    """اعمال value_formula سورس روی عدد؛ در خطا None و لاگ."""
+    if value is None:
+        return None
+    formula = route.get('value_formula') or ''
+    if not formula:
+        return float(value)
+    try:
+        return apply_value_formula(value, formula)
+    except ValueFormulaError as e:
+        logger.warning(
+            "[%s] value_formula failed topic=%s formula=%r: %s",
+            uid, route.get('topic_id'), formula, e,
+        )
+        return None
 
 
 def _values_equal(a: float | None, b: float | None) -> bool:
@@ -585,6 +605,7 @@ async def _process_chart(
         value_regex = route.get('value_regex') or None
         text_for_parse = _clean_text(raw_text) if route.get('clean_text') else raw_text
         value, raw_match = parse_value(text_for_parse, value_regex)
+        value = _apply_route_formula(uid, route, value)
     if value is None:
         logger.warning(
             "[%s] chart: regex match failed topic=%s regex=%r sample=%r",
@@ -725,12 +746,13 @@ async def _process_item(uid: int, client, route: dict, target, item: dict,
     parsed_raw_match: str | None = None
     if route.get('chart_enabled') and (raw_text or is_api):
         if is_api:
-            # سورس API: عدد مستقیم آمده، regex لازم نیست
+            # سورس API: عدد (با فرمول) از poll آمده، regex لازم نیست
             v, raw_match = item.get('value'), raw_text
         else:
             value_regex = route.get('value_regex') or None
             text_for_parse = _clean_text(raw_text) if route.get('clean_text') else raw_text
             v, raw_match = parse_value(text_for_parse, value_regex)
+            v = _apply_route_formula(uid, route, v)
         if v is not None:
             pre_parsed = (v, raw_match)
             parsed_value = v
@@ -906,6 +928,13 @@ async def _poll_api_route(uid: int, route: dict) -> dict | None:
     except Exception as e:
         _last_error[uid] = f"api ({route.get('source_chat')} topic={route.get('topic_id')}): {e}"
         logger.error("[%s] %s", uid, _last_error[uid], exc_info=True)
+        return None
+    value = _apply_route_formula(uid, route, value)
+    if value is None:
+        _last_error[uid] = (
+            f"api ({route.get('source_chat')} topic={route.get('topic_id')}): "
+            f"فرمول نامعتبر: {route.get('value_formula') or ''}"
+        )
         return None
     # بدون چارت، تکراری بودن را فقط در حافظه چک می‌کنیم (latest_rate ثبت نمی‌شود)
     key = (uid,) + route['api_key']
@@ -1132,6 +1161,7 @@ async def backfill_source(
     value_regex: str = '',
     filters: list | None = None,
     clean_text: bool = False,
+    value_formula: str = '',
     since_days: int = 90,
     max_messages: int = 50000,
     sleep_every: int = 250,
@@ -1223,6 +1253,11 @@ async def backfill_source(
             else:
                 cleaned = _clean_text(text) if clean_text else text
                 v, raw = parse_value(cleaned, value_regex or None)
+                if v is not None and value_formula:
+                    try:
+                        v = apply_value_formula(v, value_formula)
+                    except ValueFormulaError:
+                        v = None
                 if v is None:
                     parse_fail += 1
                 else:

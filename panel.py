@@ -32,7 +32,8 @@ from telethon.utils import get_peer_id
 from config_util import (
     normalize_config, empty_config, find_group, new_group_id,
     config_stats, dashboard_stats, group_config_stats,
-    parse_value, get_rates, get_rates_smart, latest_rate, delete_rate, delete_rates_range,
+    parse_value, apply_value_formula, ValueFormulaError,
+    get_rates, get_rates_smart, latest_rate, delete_rate, delete_rates_range,
     clean_text as _clean_text,
     aggregate_rate_daily, list_days_in_range,
     latest_two_rates, compute_change,
@@ -868,6 +869,7 @@ def api_source_test():
     if not conn:
         return jsonify({'ok': False, 'msg': 'اتصال API انتخاب نشده یا پیدا نشد'}), 400
     src = {k: data.get(k, '') for k in ('endpoint', 'value_path', 'time_path')}
+    formula = (data.get('value_formula') or '').strip()
     try:
         value, when, raw = asyncio.run(api_sources.fetch_value(conn, src))
     except api_sources.ApiSourceError as e:
@@ -875,9 +877,17 @@ def api_source_test():
     except Exception as e:
         _charts_log.error("[%s] api test failed: %s", uid, e, exc_info=True)
         return jsonify({'ok': False, 'msg': f'خطای غیرمنتظره: {type(e).__name__}'})
+    raw_value = value
+    if formula:
+        try:
+            value = apply_value_formula(value, formula)
+        except ValueFormulaError as e:
+            return jsonify({'ok': False, 'msg': str(e), 'raw_value': raw_value})
     raw_txt = json.dumps(raw, ensure_ascii=False)
-    return jsonify({'ok': True, 'value': value, 'time': when.isoformat(),
-                    'raw': raw_txt[:1500]})
+    return jsonify({
+        'ok': True, 'value': value, 'raw_value': raw_value,
+        'time': when.isoformat(), 'raw': raw_txt[:1500],
+    })
 
 
 @app.route('/api/status')
@@ -959,18 +969,26 @@ def fwd_logs():
 @app.route('/api/parse_value/test', methods=['POST'])
 @login_required
 def api_parse_value_test():
-    """تست regex استخراج عدد روی متن نمونه؛ پشتیبانی از clean_text."""
+    """تست regex استخراج عدد روی متن نمونه؛ پشتیبانی از clean_text و فرمول."""
     data = request.get_json() or {}
     text = data.get('text', '') or ''
     regex = data.get('regex', '') or ''
     do_clean = bool(data.get('clean', False))
+    formula = (data.get('value_formula') or '').strip()
     cleaned = _clean_text(text) if do_clean else text
     value, raw = parse_value(cleaned, regex or None)
     resp = {'cleaned': cleaned if do_clean else None}
     if value is None:
         resp.update({'ok': False, 'msg': 'عددی استخراج نشد'})
     else:
-        resp.update({'ok': True, 'value': value, 'raw': raw})
+        raw_value = value
+        if formula:
+            try:
+                value = apply_value_formula(value, formula)
+            except ValueFormulaError as e:
+                resp.update({'ok': False, 'msg': str(e), 'raw_value': raw_value, 'raw': raw})
+                return jsonify(resp)
+        resp.update({'ok': True, 'value': value, 'raw_value': raw_value, 'raw': raw})
     return jsonify(resp)
 
 
@@ -1960,6 +1978,7 @@ def api_backfill_start():
     filters = src_obj.get('filters') or []
     value_regex = src_obj.get('value_regex') or ''
     clean = bool(src_obj.get('clean_text'))
+    value_formula = (src_obj.get('value_formula') or '').strip()
 
     async def _runner():
         try:
@@ -1968,6 +1987,7 @@ def api_backfill_start():
                 value_regex=value_regex,
                 filters=filters,
                 clean_text=clean,
+                value_formula=value_formula,
                 since_days=days,
                 max_messages=max_msgs,
                 progress_cb=lambda p: state.update({'progress': p}),
