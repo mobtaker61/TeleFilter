@@ -1314,7 +1314,7 @@ def api_board_extension():
                         man['background'] = {'scripts': ['config.js', 'common.js', 'background.js']}
                         man['browser_specific_settings'] = {'gecko': {
                             'id': 'rate-board@ronibot.com',
-                            'strict_min_version': '128.0',
+                            'strict_min_version': '142.0',   # data_collection_permissions: دسکتاپ ۱۴۰+، اندروید ۱۴۲+
                             'data_collection_permissions': {'required': ['none']},
                         }}
                     z.writestr(rel, json.dumps(man, ensure_ascii=False, indent=2))
