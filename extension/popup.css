@@ -1,0 +1,79 @@
+:root {
+  --bg: #f3f4fa;
+  --card: #ffffff;
+  --text: #334155;
+  --muted: #94a3b8;
+  --up: #16a34a;
+  --down: #ef4444;
+  --flat: #334155;
+  --accent: #7c3aed;
+  --shadow: 0 6px 22px rgba(99, 102, 241, .08), 0 1px 3px rgba(15, 23, 42, .05);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --text: #e2e8f0;
+    --muted: #64748b;
+    --up: #22c55e;
+    --down: #f87171;
+    --flat: #e2e8f0;
+    --accent: #a78bfa;
+    --shadow: 0 6px 22px rgba(0, 0, 0, .35);
+  }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--bg); color: var(--text); }
+body {
+  font-family: 'Vazirmatn', Tahoma, system-ui, sans-serif;
+  width: 400px; min-height: 220px; max-height: 590px;
+  padding: 14px 12px 10px;
+  -webkit-font-smoothing: antialiased;
+}
+header { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; margin: 2px 4px 12px; }
+h1 { font-size: 20px; font-weight: 800; letter-spacing: -.3px; line-height: 1.3; }
+.sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--up); animation: pulse 2s infinite; }
+.live.off .dot { background: var(--muted); animation: none; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(22,163,74,.5); } 70% { box-shadow: 0 0 0 7px rgba(22,163,74,0); } 100% { box-shadow: 0 0 0 0 rgba(22,163,74,0); } }
+
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.card {
+  background: var(--card); border-radius: 18px; box-shadow: var(--shadow);
+  padding: 12px 12px 10px; aspect-ratio: 1 / .78;
+  display: flex; flex-direction: column; justify-content: space-between;
+  position: relative; overflow: hidden; cursor: pointer; border: 2px solid transparent;
+  transition: border-color .2s;
+}
+.card:hover { border-color: rgba(124, 58, 237, .25); }
+.card.pinned { border-color: var(--accent); }
+.pin { position: absolute; top: 8px; left: 10px; font-size: 12px; display: none; }
+.card.pinned .pin { display: block; }
+.card::after { content: ''; position: absolute; inset: 0; border-radius: inherit; opacity: 0; pointer-events: none; }
+.card.flash-up::after { background: var(--up); animation: flash 1.4s ease-out; }
+.card.flash-down::after { background: var(--down); animation: flash 1.4s ease-out; }
+@keyframes flash { 0% { opacity: .22; } 100% { opacity: 0; } }
+
+.name { font-size: 13.5px; font-weight: 700; line-height: 1.35; text-align: right; padding-left: 16px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.vals { direction: ltr; text-align: left; }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; min-height: 1.3em; }
+.prev { font-size: 12px; color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.value { font-weight: 800; letter-spacing: -.5px; line-height: 1.15; font-variant-numeric: tabular-nums; font-size: 26px; white-space: nowrap; }
+.up .value { color: var(--up); }
+.down .value { color: var(--down); }
+.flat .value, .new .value { color: var(--flat); }
+.chg { font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+.up .chg { color: var(--up); }
+.down .chg { color: var(--down); }
+.flat .chg, .new .chg { color: var(--muted); }
+.time { font-size: 10px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; gap: 6px; }
+.time .ago { direction: rtl; unicode-bidi: isolate; }
+
+.state { text-align: center; color: var(--muted); padding: 40px 16px; font-size: 13px; line-height: 1.9; }
+.state a { color: var(--accent); }
+footer { margin-top: 12px; font-size: 10.5px; color: var(--muted); text-align: center; }
+footer .links { display: flex; justify-content: center; gap: 14px; margin-top: 6px; }
+footer a { color: var(--accent); text-decoration: none; font-weight: 500; }
+footer a:hover { text-decoration: underline; }

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>تابلو نرخ</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="title">تابلو نرخ</h1>
+    <div class="sub" id="dateLine"></div>
+  </div>
+  <div class="live off" id="live"><span class="dot"></span><span id="liveTxt">در حال اتصال…</span></div>
+</header>
+
+<div class="grid" id="grid"></div>
+<div class="state" id="state">در حال بارگذاری…</div>
+
+<footer>
+  <span class="hint">📌 روی هر کارت بزنید تا نرخش روی آیکن نمایش داده شود</span>
+  <div class="links">
+    <a href="#" id="openTg" hidden>باز کردن در تلگرام</a>
+    <a href="#" id="openWeb">نسخهٔ وب</a>
+    <a href="#" id="openOpts">تنظیمات</a>
+  </div>
+</footer>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

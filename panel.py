@@ -21,7 +21,7 @@ import secrets
 import webbrowser
 from collections import deque
 from functools import wraps
-from flask import Flask, render_template, render_template_string, jsonify, request, session, redirect, url_for
+from flask import Flask, render_template, render_template_string, jsonify, request, session, redirect, url_for, send_file
 from telethon import TelegramClient
 from telethon.errors import (
     SessionPasswordNeededError, PhoneCodeInvalidError, PasswordHashInvalidError, FloodWaitError,
@@ -1268,6 +1268,46 @@ def api_board_info():
         'has_token': bool(s['bot_token']),
         'token_hint': ('…' + s['bot_token'][-4:]) if (s['custom'] and s['bot_token']) else '',
     })
+
+
+EXTENSION_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'extension')
+
+
+@app.route('/api/board/extension.zip')
+@login_required
+def api_board_extension():
+    """افزونهٔ مرورگر تابلو نرخ — config.js و host_permissions با آدرس و توکن همین حساب پر می‌شود."""
+    import io
+    import zipfile
+    uid = cur_uid()
+    _remember_base_url(uid)
+    tok = db_get_or_create_public_token(uid)
+    s = load_board_settings(uid)
+    base = (s.get('public_base_url') or 'https://tel.ronibot.com').rstrip('/')
+    bot, app_name = s['bot_username'], s['app_name']
+    miniapp = f'https://t.me/{bot}/{app_name}' if bot else ''
+    config_js = (
+        '// ساخته‌شده توسط پنل TeleFilter\n'
+        'self.TF_CONFIG = ' + json.dumps({'base': base, 'token': tok, 'miniapp': miniapp}, ensure_ascii=False) + ';\n'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for root, _dirs, files in os.walk(EXTENSION_DIR):
+            for fn in files:
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, EXTENSION_DIR).replace(os.sep, '/')
+                if rel == 'config.js':
+                    z.writestr(rel, config_js)
+                elif rel == 'manifest.json':
+                    with open(full, 'r', encoding='utf-8') as f:
+                        man = json.load(f)
+                    man['host_permissions'] = [base + '/*']
+                    z.writestr(rel, json.dumps(man, ensure_ascii=False, indent=2))
+                else:
+                    z.write(full, rel)
+    buf.seek(0)
+    return send_file(buf, mimetype='application/zip', as_attachment=True,
+                     download_name='telefilter-board-extension.zip')
 
 
 @app.route('/api/board/settings', methods=['POST'])
