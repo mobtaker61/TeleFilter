@@ -1145,6 +1145,12 @@ def api_public_charts_list(token: str):
 # ══════════════════════════════════════════════════════════
 #  Rate board (Telegram Mini App + public page)
 # ══════════════════════════════════════════════════════════
+@app.route('/privacy')
+def privacy_page():
+    """سیاست حریم خصوصی افزونهٔ مرورگر و Mini App تابلو نرخ (برای فروشگاه‌های افزونه)."""
+    return render_template('privacy.html')
+
+
 @app.route('/board')
 def board_miniapp_page():
     """نقطهٔ ورود Mini App — توکن از startapp (tgWebAppStartParam) در JS خوانده می‌شود."""
